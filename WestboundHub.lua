@@ -1,8 +1,9 @@
 -- ============================================================
--- WESTBOUND TITAN HUB v30 | BEST HUNTER EDITION
+-- WESTBOUND TITAN HUB v31 | BEST HUNTER EDITION
 -- + Anti Fall (TUDO) | Best Best ANTI KICK | Anti Input
--- + Spectate Fix v30 | Safe Teleport (micro-tween) | TP Animal fix
--- + Aba "Anti Kicks" | SEM God Mode
+-- + Safe Teleport v31 (Anti Fall em voo longo)
+-- + Goto em jogador específico | Goto no mais próximo
+-- + Aba "Anti Kicks" | SEM Spectate | SEM God Mode
 -- Tecla do Menu: CTRL DIREITO
 -- ============================================================
 
@@ -60,10 +61,8 @@ local Config = {
     AntiInput = false,
     AntiInputMaxDistance = 50,
 
-    TeleportSpeed = 250,
-
-    Spectating = false,
-    SpectateTarget = nil,
+    TeleportSpeed = 350,
+    GotoTarget = nil,
 
     ForceDay = false,
     ForceNight = false,
@@ -86,6 +85,7 @@ local State = {
     DayNightConnection = nil,
     FullbrightConnection = nil,
     XrayPlayerHighlights = {},
+    Teleporting = false,
 }
 
 -- ============================================================
@@ -118,7 +118,7 @@ local function getTeamType(plr)
 end
 
 -- ============================================================
--- HARD PROTECTION v30
+-- HARD PROTECTION v31
 -- ============================================================
 local HardProtect = {
     Enabled = false,
@@ -127,7 +127,7 @@ local HardProtect = {
     OldChangeState = nil,
     OldBreakJoints = nil,
     OldNewIndex = nil,
-    DiedConnections = {},
+    Connections = {},
 }
 
 local function getLocalHumanoid()
@@ -141,21 +141,31 @@ local function isLocalHumanoid(hum)
     return localHum ~= nil and hum == localHum
 end
 
-local function hookDiedEvent(hum)
+local function hookDeathAndHealth(hum)
     if not hum then return end
-    local conn = hum.Died:Connect(function()
-        if Config.AntiFallAll or Config.FlyEnabled then
-            task.defer(function()
-                pcall(function()
-                    if hum and hum.Parent then
-                        hum.Health = hum.MaxHealth
-                        hum:ChangeState(Enum.HumanoidStateType.Running)
-                    end
-                end)
+    -- Died handler: restaura IMEDIATAMENTE (sem defer)
+    local diedConn = hum.Died:Connect(function()
+        if Config.AntiFallAll or Config.FlyEnabled or State.Teleporting then
+            pcall(function()
+                if hum and hum.Parent then
+                    hum.Health = hum.MaxHealth
+                    hum:ChangeState(Enum.HumanoidStateType.Running)
+                end
             end)
         end
     end)
-    table.insert(HardProtect.DiedConnections, conn)
+    table.insert(HardProtect.Connections, diedConn)
+
+    -- HealthChanged watcher: restaura na hora quando health cai
+    local healthConn = hum.HealthChanged:Connect(function(health)
+        if (Config.AntiFallAll or Config.FlyEnabled or State.Teleporting)
+           and health < hum.MaxHealth then
+            pcall(function()
+                hum.Health = hum.MaxHealth
+            end)
+        end
+    end)
+    table.insert(HardProtect.Connections, healthConn)
 end
 
 local function installHardProtection()
@@ -215,7 +225,7 @@ local function installHardProtection()
         end
 
         HardProtect.HooksInstalled = true
-        hookDiedEvent(hum)
+        hookDeathAndHealth(hum)
     end)
 end
 
@@ -277,7 +287,7 @@ local function enforceFallProtection()
         end
     end)
 
-    if hum.PlatformStand then
+    if hum.PlatformStand and not State.Teleporting then
         pcall(function() hum.PlatformStand = false end)
     end
     if hum.Sit then
@@ -297,7 +307,7 @@ local function enforceFallProtection()
         pcall(function() root.Anchored = false end)
     end
 
-    if root then
+    if root and not State.Teleporting then
         local v = root.Velocity
         if v.Y < -50 then
             root.Velocity = Vector3.new(v.X, -50, v.Z)
@@ -371,41 +381,111 @@ local function setAntiInput(state)
 end
 
 -- ============================================================
--- SAFE TELEPORT (micro-tween) - burla delta check
+-- SAFE TELEPORT v31 - Anti Fall em voo longo
 -- ============================================================
+local Teleport = {
+    Active = false,
+    Connection = nil,
+}
+
+local function stopTeleport()
+    Teleport.Active = false
+    State.Teleporting = false
+    if Teleport.Connection then
+        pcall(function() Teleport.Connection:Disconnect() end)
+        Teleport.Connection = nil
+    end
+end
+
 local function safeTeleport(targetCFrame, speed)
     if not targetCFrame then return false end
-    speed = speed or Config.TeleportSpeed or 250
+    speed = speed or Config.TeleportSpeed or 350
     local char = LocalPlayer.Character
     if not char then return false end
     local root = char:FindFirstChild("HumanoidRootPart")
-    if not root then return false end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not root or not hum then return false end
 
     local startPos = root.Position
     local goalPos = targetCFrame.Position
     local totalDist = (goalPos - startPos).Magnitude
     if totalDist < 1 then return true end
 
-    local wasAntiFall = Config.AntiFallAll
-    if not wasAntiFall then
-        Config.AntiFallAll = true
+    -- Adaptive speed: mais rápido pra distâncias longas (evita "in air too long")
+    local effectiveSpeed = speed
+    if totalDist > 200 then
+        effectiveSpeed = math.min(speed * 2, 800)
+    end
+    if totalDist > 500 then
+        effectiveSpeed = math.min(speed * 3, 1200)
+    end
+    if totalDist > 1000 then
+        effectiveSpeed = math.min(speed * 4, 1500)
     end
 
+    -- Para teleportes anteriores
+    stopTeleport()
+
+    local wasAntiFall = Config.AntiFallAll
+    Config.AntiFallAll = true
+    State.Teleporting = true
+    Teleport.Active = true
+
+    if not HardProtect.HooksInstalled then
+        installHardProtection()
+    end
+
+    pcall(function()
+        hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
+    end)
+
     local elapsed = 0
-    local duration = math.max(totalDist / speed, 0.1)
-    local conn
-    conn = RunService.Heartbeat:Connect(function(dt)
+    local duration = math.max(totalDist / effectiveSpeed, 0.1)
+    local lastHealthRestore = 0
+
+    Teleport.Connection = RunService.Heartbeat:Connect(function(dt)
         pcall(function()
-            if not root or not root.Parent then
-                conn:Disconnect()
+            if not Teleport.Active then
+                return
+            end
+            if not root or not root.Parent or not hum or not hum.Parent then
+                stopTeleport()
                 return
             end
             elapsed = elapsed + dt
             local alpha = math.clamp(elapsed / duration, 0, 1)
             local newPos = startPos:Lerp(goalPos, alpha)
+
             root.CFrame = CFrame.new(newPos, root.CFrame.LookVector)
+            root.Velocity = Vector3.new(0, 0, 0)
+
+            -- Reset "in air" timer: força state Running se estiver em Freefall
+            pcall(function()
+                local s = hum:GetState()
+                if s == Enum.HumanoidStateType.Freefall
+                   or s == Enum.HumanoidStateType.Physics
+                   or s == Enum.HumanoidStateType.Jumping then
+                    hum:ChangeState(Enum.HumanoidStateType.Running)
+                end
+            end)
+
+            -- Restaura saúde cada 0.1s
+            if elapsed - lastHealthRestore > 0.1 then
+                lastHealthRestore = elapsed
+                pcall(function()
+                    if hum.MaxHealth < 1e9 then
+                        hum.MaxHealth = 1e9
+                    end
+                    if hum.Health < hum.MaxHealth then
+                        hum.Health = hum.MaxHealth
+                    end
+                end)
+            end
+
             if alpha >= 1 then
-                conn:Disconnect()
+                stopTeleport()
                 task.delay(1, function()
                     if not wasAntiFall then
                         Config.AntiFallAll = false
@@ -415,9 +495,10 @@ local function safeTeleport(targetCFrame, speed)
         end)
     end)
 
-    task.delay(5, function()
-        if conn and conn.Connected then
-            conn:Disconnect()
+    -- Timeout de segurança (20s para distâncias grandes)
+    task.delay(20, function()
+        if Teleport.Active then
+            stopTeleport()
             if not wasAntiFall then
                 Config.AntiFallAll = false
             end
@@ -494,12 +575,7 @@ local function toggleBestAntiKick(state)
     end)
 end
 
-local BestBestAntiKickState = {
-    Enabled = false,
-}
-
 local function setBestBestAntiKick(state)
-    BestBestAntiKickState.Enabled = state
     toggleNamecallAntiKick(state)
     toggleLocalKickAntiKick(state)
     togglePlayersKickAntiKick(state)
@@ -789,7 +865,7 @@ local function updateESP()
 end
 
 -- ============================================================
--- TP PARA ANIMAL POR RARIDADE (v30 - pcall + safeTeleport)
+-- TP PARA ANIMAL POR RARIDADE
 -- ============================================================
 local function getAnimalRarity(name)
     name = name:lower()
@@ -945,65 +1021,6 @@ local function stopBang()
 end
 
 -- ============================================================
--- SPECTATE FIX v30
--- Sem hook de CameraType, prioridade Last, Scriptable forçado
--- ============================================================
-local Spectate = {
-    Active = false,
-    Target = nil,
-    BindName = "WestboundSpectateFix30",
-    OriginalCameraType = nil,
-    OriginalCameraSubject = nil,
-}
-
-local function stopSpectate()
-    Spectate.Active = false
-    Spectate.Target = nil
-    pcall(function()
-        RunService:UnbindFromRenderStep(Spectate.BindName)
-    end)
-    if Spectate.OriginalCameraType then
-        pcall(function() Camera.CameraType = Spectate.OriginalCameraType end)
-    end
-    if Spectate.OriginalCameraSubject then
-        pcall(function() Camera.CameraSubject = Spectate.OriginalCameraSubject end)
-    end
-    Config.Spectating = false
-    Config.SpectateTarget = nil
-end
-
-local function startSpectate(plr)
-    if not plr or plr == LocalPlayer or not plr.Parent then return end
-    stopSpectate()
-    Spectate.Active = true
-    Spectate.Target = plr
-    Spectate.OriginalCameraType = Camera.CameraType
-    Spectate.OriginalCameraSubject = Camera.CameraSubject
-    Config.Spectating = true
-    Config.SpectateTarget = plr
-
-    pcall(function()
-        RunService:BindToRenderStep(Spectate.BindName, Enum.RenderPriority.Last.Value, function(dt)
-            pcall(function()
-                if not Spectate.Active then return end
-                local target = Spectate.Target
-                if not target or not target.Parent then
-                    stopSpectate()
-                    return
-                end
-                local tchar = target.Character
-                if not tchar then return end
-                local head = tchar:FindFirstChild("Head") or tchar:FindFirstChild("HumanoidRootPart")
-                if not head then return end
-                Camera.CameraType = Enum.CameraType.Scriptable
-                local behind = head.CFrame * CFrame.new(0, 2, 8)
-                Camera.CFrame = CFrame.new(behind.Position, head.Position)
-            end)
-        end)
-    end)
-end
-
--- ============================================================
 -- DAY / NIGHT + FULLBRIGHT
 -- ============================================================
 local function setForceTime(mode)
@@ -1109,7 +1126,7 @@ Players.PlayerAdded:Connect(function(plr)
 end)
 
 -- ============================================================
--- LOOPS v30
+-- LOOPS v31
 -- ============================================================
 RunService.Stepped:Connect(function()
     pcall(function()
@@ -1191,9 +1208,9 @@ end)
 -- INTERFACE
 -- ============================================================
 local Window = Rayfield:CreateWindow({
-    Name = "Westbound BEST HUNTER v30",
+    Name = "Westbound BEST HUNTER v31",
     LoadingTitle = "Carregando...",
-    LoadingSubtitle = "Spectate v30 | Safe Teleport | TP Animal fix",
+    LoadingSubtitle = "Safe Teleport v31 | Goto Específico | AntiFall TUDO",
     Theme = "Default",
     ToggleUIKeybind = Enum.KeyCode.RightControl,
     ConfigurationSaving = { Enabled = false },
@@ -1285,7 +1302,7 @@ PlayerTab:CreateSlider({ Name = "Velocidade do Voo", Range = {20, 300}, Incremen
 PlayerTab:CreateToggle({ Name = "Noclip", CurrentValue = false, Callback = function(v) Config.Noclip = v end })
 
 PlayerTab:CreateToggle({
-    Name = "🛡 Anti Fall (TUDO: Fall + Ragdoll + Hooks + Died)",
+    Name = "🛡 Anti Fall (TUDO: Fall + Ragdoll + Hooks + Died + HealthChanged)",
     CurrentValue = false,
     Callback = function(v)
         Config.AntiFallAll = v
@@ -1307,153 +1324,14 @@ PlayerTab:CreateToggle({
             end
             Rayfield:Notify({
                 Title = "Anti Fall (TUDO)",
-                Content = "Fall + Ragdoll + Hooks + Died + Velocity clamp ATIVADOS",
+                Content = "Fall + Ragdoll + Hooks + Died + HealthChanged ATIVADOS",
                 Duration = 5
             })
         end
     end
 })
 
--- SPECTATE v30
-PlayerTab:CreateSection("Spectate")
-
-local SpectateState = {
-    Dropdown = nil,
-    SelectedName = nil,
-}
-
-local function getSpectateList()
-    local list = {}
-    for _, p in ipairs(Players:GetPlayers()) do
-        if p ~= LocalPlayer then table.insert(list, p.Name) end
-    end
-    if #list == 0 then table.insert(list, "Nenhum") end
-    return list
-end
-
-local function refreshSpectateDropdown()
-    if not SpectateState.Dropdown then return end
-    local list = getSpectateList()
-    pcall(function()
-        if SpectateState.Dropdown.Refresh then
-            SpectateState.Dropdown:Refresh(list)
-        end
-    end)
-end
-
-local function getSelectedSpectatePlayer()
-    if SpectateState.SelectedName then
-        local plr = Players:FindFirstChild(SpectateState.SelectedName)
-        if plr and plr ~= LocalPlayer then return plr end
-    end
-    if SpectateState.Dropdown then
-        local co = SpectateState.Dropdown.CurrentOption
-        if type(co) == "string" then
-            local plr = Players:FindFirstChild(co)
-            if plr and plr ~= LocalPlayer then return plr end
-        elseif type(co) == "table" and co[1] then
-            local plr = Players:FindFirstChild(co[1])
-            if plr and plr ~= LocalPlayer then return plr end
-        end
-    end
-    if Config.SpectateTarget and Config.SpectateTarget.Parent then
-        return Config.SpectateTarget
-    end
-    for _, p in ipairs(Players:GetPlayers()) do
-        if p ~= LocalPlayer then return p end
-    end
-    return nil
-end
-
-local initialSpectateList = getSpectateList()
-SpectateState.SelectedName = initialSpectateList[1]
-
-SpectateState.Dropdown = PlayerTab:CreateDropdown({
-    Name = "Jogador para Spectate",
-    Options = initialSpectateList,
-    CurrentOption = SpectateState.SelectedName,
-    Callback = function(v)
-        local name = v
-        if type(v) == "table" then name = v[1] end
-        SpectateState.SelectedName = name
-        local plr = name and Players:FindFirstChild(name)
-        if plr and plr ~= LocalPlayer then
-            Config.SpectateTarget = plr
-            if Spectate.Active then
-                startSpectate(plr)
-            end
-        end
-    end
-})
-
-Players.PlayerAdded:Connect(function()
-    task.wait(0.3)
-    refreshSpectateDropdown()
-end)
-
-Players.PlayerRemoving:Connect(function(leaving)
-    task.wait(0.3)
-    refreshSpectateDropdown()
-    if Spectate.Target == leaving then
-        stopSpectate()
-    end
-end)
-
-PlayerTab:CreateButton({
-    Name = "🔄 Atualizar lista de jogadores",
-    Callback = function()
-        refreshSpectateDropdown()
-        Rayfield:Notify({Title = "Spectate", Content = "Lista atualizada!", Duration = 2})
-    end
-})
-
-PlayerTab:CreateButton({
-    Name = "▶ Forçar Spectate no selecionado",
-    Callback = function()
-        local target = getSelectedSpectatePlayer()
-        if target then
-            startSpectate(target)
-            Rayfield:Notify({
-                Title = "Spectate",
-                Content = "Spectando: "..target.Name,
-                Duration = 3
-            })
-        else
-            Rayfield:Notify({
-                Title = "Spectate",
-                Content = "Nenhum jogador disponível.",
-                Duration = 3
-            })
-        end
-    end
-})
-
-PlayerTab:CreateToggle({
-    Name = "Spectate Player",
-    CurrentValue = false,
-    Callback = function(v)
-        if v then
-            local target = getSelectedSpectatePlayer()
-            if target then
-                startSpectate(target)
-                Rayfield:Notify({
-                    Title = "Spectate",
-                    Content = "Spectando: "..target.Name,
-                    Duration = 3
-                })
-            else
-                Rayfield:Notify({
-                    Title = "Spectate",
-                    Content = "Nenhum jogador disponível.",
-                    Duration = 3
-                })
-            end
-        else
-            stopSpectate()
-        end
-    end
-})
-
+-- TP para Animal
 PlayerTab:CreateSection("TP para Animal")
 PlayerTab:CreateDropdown({
     Name = "Raridade do Animal",
@@ -1471,11 +1349,18 @@ PlayerTab:CreateButton({
 })
 PlayerTab:CreateSlider({
     Name = "Velocidade do Teleporte (studs/s)",
-    Range = {100, 600},
+    Range = {100, 800},
     Increment = 25,
-    CurrentValue = 250,
+    CurrentValue = 350,
     Callback = function(v)
         Config.TeleportSpeed = v
+    end
+})
+PlayerTab:CreateButton({
+    Name = "⏹ Parar Teleporte (se travar)",
+    Callback = function()
+        stopTeleport()
+        Rayfield:Notify({Title = "Teleporte", Content = "Parado!", Duration = 2})
     end
 })
 
@@ -1611,8 +1496,10 @@ CmdTab:CreateButton({
 })
 
 CmdTab:CreateSection("Teleport / Player")
+
+-- NOVO: Goto no mais próximo
 CmdTab:CreateButton({
-    Name = "Goto (teleporte suave - não morre)",
+    Name = "Goto (jogador mais próximo - teleporte suave)",
     Callback = function()
         local char = LocalPlayer.Character
         if not char then return end
@@ -1644,6 +1531,92 @@ CmdTab:CreateButton({
                 Duration = 3
             })
         end
+    end
+})
+
+-- NOVO: Goto em jogador específico (dropdown + botão)
+local function getOtherPlayerList()
+    local list = {"Nenhum"}
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer then table.insert(list, p.Name) end
+    end
+    return list
+end
+
+local gotoTargetDropdown = CmdTab:CreateDropdown({
+    Name = "Jogador para Goto (específico)",
+    Options = getOtherPlayerList(),
+    CurrentOption = "Nenhum",
+    Callback = function(v)
+        local name = v
+        if type(v) == "table" then name = v[1] end
+        if name and name ~= "Nenhum" then
+            Config.GotoTarget = name
+        else
+            Config.GotoTarget = nil
+        end
+    end
+})
+
+-- Refresh do dropdown quando players entram/saem
+Players.PlayerAdded:Connect(function()
+    task.wait(0.3)
+    pcall(function()
+        if gotoTargetDropdown and gotoTargetDropdown.Refresh then
+            gotoTargetDropdown:Refresh(getOtherPlayerList())
+        end
+    end)
+end)
+
+Players.PlayerRemoving:Connect(function()
+    task.wait(0.3)
+    pcall(function()
+        if gotoTargetDropdown and gotoTargetDropdown.Refresh then
+            gotoTargetDropdown:Refresh(getOtherPlayerList())
+        end
+    end)
+end)
+
+CmdTab:CreateButton({
+    Name = "🔄 Atualizar lista de jogadores (Goto)",
+    Callback = function()
+        pcall(function()
+            if gotoTargetDropdown and gotoTargetDropdown.Refresh then
+                gotoTargetDropdown:Refresh(getOtherPlayerList())
+            end
+        end)
+        Rayfield:Notify({Title = "Goto", Content = "Lista atualizada!", Duration = 2})
+    end
+})
+
+CmdTab:CreateButton({
+    Name = "▶ Goto no jogador selecionado (suave)",
+    Callback = function()
+        local targetName = Config.GotoTarget
+        if not targetName then
+            Rayfield:Notify({Title = "Goto", Content = "Selecione um jogador no dropdown!", Duration = 3})
+            return
+        end
+        local plr = Players:FindFirstChild(targetName)
+        if plr and plr.Character then
+            local r = plr.Character:FindFirstChild("HumanoidRootPart")
+            if r then
+                safeTeleport(r.CFrame + Vector3.new(0, 3, 0), Config.TeleportSpeed)
+                Rayfield:Notify({Title = "Goto", Content = "Teleportando para: "..targetName, Duration = 3})
+            else
+                Rayfield:Notify({Title = "Goto", Content = "Alvo sem HumanoidRootPart!", Duration = 3})
+            end
+        else
+            Rayfield:Notify({Title = "Goto", Content = "Jogador não encontrado!", Duration = 3})
+        end
+    end
+})
+
+CmdTab:CreateButton({
+    Name = "⏹ Parar Teleporte (se travar)",
+    Callback = function()
+        stopTeleport()
+        Rayfield:Notify({Title = "Teleporte", Content = "Parado!", Duration = 2})
     end
 })
 
@@ -1739,7 +1712,7 @@ pcall(function()
 end)
 
 Rayfield:Notify({
-    Title = "BEST HUNTER v30",
-    Content = "Spectate v30 • Safe Teleport • TP Animal fix • AntiFall TUDO • Best Best ANTI KICK • Anti Input",
+    Title = "BEST HUNTER v31",
+    Content = "Safe Teleport v31 • Goto Específico • Goto Próximo • AntiFall TUDO • SEM Spectate",
     Duration = 7,
 })
