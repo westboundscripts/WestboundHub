@@ -1,7 +1,8 @@
 -- ============================================================
--- WESTBOUND TITAN HUB v33 | BEST HUNTER EDITION
--- + Anti Fall v33 (Freefall ENABLED, FallingDown disabled)
--- + Safe Teleport v33 | Goto longe | Best Best ANTI KICK | Anti Input
+-- WESTBOUND TITAN HUB v34 | BEST HUNTER EDITION
+-- + Anti Fall v31 (velocity clamp de volta, SEM safety net)
+-- + Safe Teleport v33 (trackFn - Goto longe funciona)
+-- + Best Best ANTI KICK | Anti Input
 -- + Aba "Anti Kicks" | SEM Spectate | SEM God Mode | SEM Bang
 -- Tecla do Menu: CTRL DIREITO
 -- ============================================================
@@ -56,6 +57,7 @@ local Config = {
     Noclip = false,
 
     AntiFallAll = false,
+
     AntiInput = false,
     AntiInputMaxDistance = 50,
 
@@ -65,6 +67,7 @@ local Config = {
     ForceDay = false,
     ForceNight = false,
     CameraFOV = 70,
+
     AnimalTPRarity = "Legendary",
 }
 
@@ -80,7 +83,6 @@ local State = {
     FullbrightConnection = nil,
     XrayPlayerHighlights = {},
     Teleporting = false,
-    FreefallFrames = 0,
 }
 
 -- ============================================================
@@ -113,7 +115,7 @@ local function getTeamType(plr)
 end
 
 -- ============================================================
--- HARD PROTECTION v33
+-- HARD PROTECTION v34
 -- ============================================================
 local HardProtect = {
     Enabled = false,
@@ -180,8 +182,6 @@ local function installHardProtection()
             HardProtect.OldChangeState = hum.ChangeState
             hookfunction(hum.ChangeState, newcclosure(function(self, state)
                 if HardProtect.Enabled and isLocalHumanoid(self) then
-                    -- NÃO bloqueia Freefall nem Physics (precisam funcionar pro pulo)
-                    -- Só bloqueia estados de morte/ragdoll
                     if state == Enum.HumanoidStateType.Dead
                        or state == Enum.HumanoidStateType.FallingDown
                        or state == Enum.HumanoidStateType.Ragdoll
@@ -236,13 +236,12 @@ local function setHardProtection(state)
             hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
             hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
             hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, false)
-            -- Freefall e Physics NÃO são desabilitados
         end
     end
 end
 
 -- ============================================================
--- ANTI FALL v33 - Freefall ENABLED, FallingDown disabled
+-- ANTI FALL v31 (velocity clamp de volta, SEM safety net)
 -- ============================================================
 local function enforceFallProtection()
     if not Config.AntiFallAll then return end
@@ -269,8 +268,6 @@ local function enforceFallProtection()
         hum.RequiresNeck = false
     end)
 
-    -- v33 FIX: NÃO desabilita Freefall nem Physics
-    -- Só desabilita estados de morte/ragdoll
     pcall(function()
         hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
         hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
@@ -285,7 +282,6 @@ local function enforceFallProtection()
         end
     end)
 
-    -- Anti Ragdoll
     if hum.PlatformStand and not State.Teleporting then
         pcall(function() hum.PlatformStand = false end)
     end
@@ -306,18 +302,12 @@ local function enforceFallProtection()
         pcall(function() root.Anchored = false end)
     end
 
-    -- v33: Safety net - se estiver em Freefall por muito tempo,
-    -- força um "pulo" fake pra resetar timer do anti-cheat
-    if hum:GetState() == Enum.HumanoidStateType.Freefall then
-        State.FreefallFrames = State.FreefallFrames + 1
-        if State.FreefallFrames > 180 then -- ~3 segundos a 60fps
-            pcall(function()
-                hum:ChangeState(Enum.HumanoidStateType.Jumping)
-            end)
-            State.FreefallFrames = 0
+    -- v31: Velocity clamp (deixa lento no ar, evita hard fall do engine)
+    if root and not State.Teleporting then
+        local v = root.Velocity
+        if v.Y < -50 then
+            root.Velocity = Vector3.new(v.X, -50, v.Z)
         end
-    else
-        State.FreefallFrames = 0
     end
 end
 
@@ -387,7 +377,7 @@ local function setAntiInput(state)
 end
 
 -- ============================================================
--- SAFE TELEPORT v33 - tracking dinâmico
+-- SAFE TELEPORT v33 (trackFn - Goto longe funciona)
 -- ============================================================
 local Teleport = {
     Active = false,
@@ -488,7 +478,6 @@ local function safeTeleport(targetCFrame, speed, trackFn)
             root.CFrame = CFrame.new(newPos, root.CFrame.LookVector)
             root.Velocity = Vector3.new(0, 0, 0)
 
-            -- Força Running pra resetar air timer DURANTE o teleporte
             pcall(function()
                 local s = hum:GetState()
                 if s == Enum.HumanoidStateType.Freefall
@@ -1045,7 +1034,7 @@ Players.PlayerAdded:Connect(function(plr)
 end)
 
 -- ============================================================
--- LOOPS v33
+-- LOOPS v34
 -- ============================================================
 RunService.Stepped:Connect(function()
     pcall(function() enforceFallProtection() end)
@@ -1112,9 +1101,9 @@ end)
 -- INTERFACE
 -- ============================================================
 local Window = Rayfield:CreateWindow({
-    Name = "Westbound BEST HUNTER v33",
+    Name = "Westbound BEST HUNTER v34",
     LoadingTitle = "Carregando...",
-    LoadingSubtitle = "AntiFall v33 (Freefall ENABLED) | Safe Teleport | Goto longe",
+    LoadingSubtitle = "AntiFall v31 (velocity clamp) | Safe Teleport v33 | Goto longe",
     Theme = "Default",
     ToggleUIKeybind = Enum.KeyCode.RightControl,
     ConfigurationSaving = { Enabled = false },
@@ -1172,9 +1161,8 @@ PlayerTab:CreateToggle({
 PlayerTab:CreateSlider({ Name = "Velocidade do Voo", Range = {20, 300}, Increment = 5, CurrentValue = 80, Callback = function(v) Config.FlySpeed = v end })
 PlayerTab:CreateToggle({ Name = "Noclip", CurrentValue = false, Callback = function(v) Config.Noclip = v end })
 
--- ANTI FALL v33 (Freefall enabled)
 PlayerTab:CreateToggle({
-    Name = "🛡 Anti Fall (TUDO: Fall + Ragdoll + Hooks + Died)",
+    Name = "🛡 Anti Fall (TUDO: Fall + Ragdoll + Hooks + Died + Velocity Clamp)",
     CurrentValue = false,
     Callback = function(v)
         Config.AntiFallAll = v
@@ -1188,7 +1176,6 @@ PlayerTab:CreateToggle({
                     hum.Health = 1e9
                     hum.BreakJointsOnDeath = false
                     hum.RequiresNeck = false
-                    -- v33: NÃO desabilita Freefall nem Physics
                     hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
                     hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
                     hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
@@ -1196,8 +1183,8 @@ PlayerTab:CreateToggle({
                 end
             end
             Rayfield:Notify({
-                Title = "Anti Fall v33",
-                Content = "Pulo normal! Freefall enabled. Anti-ragdoll + health protection ativos.",
+                Title = "Anti Fall v31",
+                Content = "Velocity clamp + Hooks + Died + HealthChanged. Cai lento no ar mas não morre.",
                 Duration = 5
             })
         end
@@ -1416,7 +1403,7 @@ pcall(function()
 end)
 
 Rayfield:Notify({
-    Title = "BEST HUNTER v33",
-    Content = "AntiFall v33 (Freefall ENABLED!) • Safe Teleport • Goto longe",
+    Title = "BEST HUNTER v34",
+    Content = "AntiFall v31 (velocity clamp de volta) • Safe Teleport v33 • Goto longe",
     Duration = 7,
 })
