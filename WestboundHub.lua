@@ -1,5 +1,5 @@
 -- ============================================================
--- CHOCO HUB | Westbound — OBSIDIAN VERSION (FULL)
+-- CHOCO HUB | Westbound — OBSIDIAN VERSION (FULL + FIXES)
 -- ============================================================
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -23,7 +23,7 @@ Library.ForceCheckbox = false
 Library.ShowToggleFrameInKeybinds = true
 
 -- ============================================================
--- KEY SYSTEM (custom, pois Obsidian não tem nativo)
+-- KEY SYSTEM (custom)
 -- ============================================================
 local VALID_KEY = "ChocoBestScript"
 
@@ -135,6 +135,7 @@ local State = {
     FlyBodyVelocity = nil, FlyBodyGyro = nil, FlyConnection = nil,
     OriginalFallenDestroyHeight = Workspace.FallenPartsDestroyHeight,
     RaycastHookInstalled = false,
+    WallbangInstalled = false,
     NotifyGui = nil, NotifyContainer = nil,
 }
 
@@ -213,7 +214,7 @@ local function getTeamType(plr)
 end
 
 -- ============================================================
--- ANIMAL NAME
+-- ANIMAL NAME / FILTER (FIX #2 — Legendary funcionando)
 -- ============================================================
 local function isAnimalName(name)
     if not name then return false end
@@ -223,8 +224,23 @@ local function isAnimalName(name)
     if n:find("deer") or n:find("cervo") or n:find("fox") or n:find("raposa") then return true end
     if n:find("moose") or n:find("alce") or n:find("boar") or n:find("javali") then return true end
     if n:find("rabbit") or n:find("coelho") then return true end
-    if n:find("legendary") or n:find("lendario") or n:find("rare") or n:find("raro") then return true end
+    if n:find("legendary") or n:find("lendario") or n:find("lendário") or n:find("rare") or n:find("raro") then return true end
     return false
+end
+
+-- FIX #2: filtro case-insensitive + equivalência PT/EN
+local function matchesAnimalFilter(name, filter)
+    if not filter or filter == "All" then return true end
+    local n = name:lower()
+    local f = filter:lower()
+
+    if f == "legendary" or f == "lendario" or f == "lendário" then
+        return (n:find("legendary") ~= nil) or (n:find("lendario") ~= nil) or (n:find("lendário") ~= nil)
+    end
+    if f == "rare" or f == "raro" then
+        return (n:find("rare") ~= nil) or (n:find("raro") ~= nil)
+    end
+    return n:find(f) ~= nil
 end
 
 -- ============================================================
@@ -566,6 +582,7 @@ local function mountMyHorse()
     return false, "Nenhum cavalo encontrado"
 end
 
+-- F = desmontar | Space = re-sit no fallback
 UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
     if input.KeyCode == Enum.KeyCode.F then
@@ -739,46 +756,82 @@ local function setHardProtection(state)
 end
 
 -- ============================================================
--- WALLBANG
+-- WALLBANG AGRESSIVO (FIX #3)
+-- Filtro Include = SÓ jogadores + animais → paredes invisíveis
 -- ============================================================
-local function buildWallbangIncludeList()
+local WallbangReentrant = false
+
+local function buildAggressiveIncludeList()
     local list = {}
-    local terrain = Workspace:FindFirstChildOfClass("Terrain")
-    if terrain then table.insert(list, terrain) end
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer and p.Character then
+            table.insert(list, p.Character)
+        end
+    end
     local animals = Workspace:FindFirstChild("Animals")
     if animals then table.insert(list, animals) end
-    if LocalPlayer.Character then table.insert(list, LocalPlayer.Character) end
-    for _, p in ipairs(Players:GetPlayers()) do
-        if p ~= LocalPlayer and p.Character then table.insert(list, p.Character) end
-    end
     return list
 end
 
-local function installWallbangRaycastHook()
-    if State.RaycastHookInstalled then return end
-    State.RaycastHookInstalled = true
+local function installAggressiveWallbang()
+    if State.WallbangInstalled then return end
+    State.WallbangInstalled = true
+
     pcall(function()
         local mt = getrawmetatable(game)
         if not mt or not mt.__namecall then return end
         setreadonly(mt, false)
         local oldNamecall = mt.__namecall
+
         mt.__namecall = newcclosure(function(self, ...)
+            if WallbangReentrant or checkcaller() then
+                return oldNamecall(self, ...)
+            end
+
             local method = getnamecallmethod()
-            if not checkcaller() and Config.Wallbang and method == "Raycast" then
-                local args = {...}
-                local params = args[3]
-                if typeof(params) == "RaycastParams" then
+
+            if Config.Wallbang then
+                -- 1) Workspace:Raycast(origem, dir, params?) — API moderna
+                if method == "Raycast" then
+                    local args = {...}
+                    local origin = args[1]
+                    local direction = args[2]
                     local newParams = RaycastParams.new()
                     newParams.FilterType = Enum.RaycastFilterType.Include
-                    newParams.FilterDescendantsInstances = buildWallbangIncludeList()
-                    newParams.IgnoreWater = params.IgnoreWater
+                    newParams.FilterDescendantsInstances = buildAggressiveIncludeList()
+                    newParams.IgnoreWater = true
                     newParams.RespectCanCollide = false
-                    args[3] = newParams
-                    return oldNamecall(self, table.unpack(args))
+                    return oldNamecall(self, origin, direction, newParams)
+                end
+
+                -- 2) FindPartOnRay (API antiga) + variações
+                if method == "FindPartOnRay"
+                   or method == "FindPartOnRayWithIgnoreList"
+                   or method == "FindPartOnRayWithWhitelist" then
+                    local args = {...}
+                    local ray = args[1]
+                    if typeof(ray) == "Ray" then
+                        local newParams = RaycastParams.new()
+                        newParams.FilterType = Enum.RaycastFilterType.Include
+                        newParams.FilterDescendantsInstances = buildAggressiveIncludeList()
+                        newParams.IgnoreWater = true
+                        newParams.RespectCanCollide = false
+
+                        WallbangReentrant = true
+                        local result = Workspace:Raycast(ray.Origin, ray.Direction, newParams)
+                        WallbangReentrant = false
+
+                        if result then
+                            return result.Instance, result.Position, result.Normal, result.Material
+                        end
+                        return nil
+                    end
                 end
             end
+
             return oldNamecall(self, ...)
         end)
+
         setreadonly(mt, true)
     end)
 end
@@ -786,8 +839,10 @@ end
 local function setWallbang(state)
     Config.Wallbang = state
     if state then
-        installWallbangRaycastHook()
-        Library:Notify("Wallbang ativado — tiros atravessam paredes.", 3)
+        installAggressiveWallbang()
+        Library:Notify("Wallbang AGRESSIVO ativado — balas atravessam TUDO.", 4)
+    else
+        Library:Notify("Wallbang desativado.", 2)
     end
 end
 
@@ -884,9 +939,9 @@ local function enforceFallProtection()
 end
 
 -- ============================================================
--- FLY
+-- FLY (FIX #1) — E = subir | SHIFT = descer | W/A/S/D = horizontal
 -- ============================================================
-local FlyKeys = {W=false, A=false, S=false, D=false, Space=false, Shift=false}
+local FlyKeys = {W=false, A=false, S=false, D=false, E=false, Shift=false, Space=false}
 
 local function stopFly()
     if State.FlyConnection then pcall(function() State.FlyConnection:Disconnect() end); State.FlyConnection = nil end
@@ -938,14 +993,22 @@ local function startFly()
         enforceFlyProtection()
 
         local cam = Workspace.CurrentCamera; if not cam then return end
+
         local moveDir = Vector3.zero
+        -- Horizontal
         if FlyKeys.W then moveDir += cam.CFrame.LookVector end
         if FlyKeys.S then moveDir -= cam.CFrame.LookVector end
         if FlyKeys.A then moveDir -= cam.CFrame.RightVector end
         if FlyKeys.D then moveDir += cam.CFrame.RightVector end
-        if FlyKeys.Space then moveDir += Vector3.new(0,1,0) end
-        if FlyKeys.Shift then moveDir -= Vector3.new(0,1,0) end
-        if moveDir.Magnitude > 0 then moveDir = moveDir.Unit * Config.FlySpeed end
+        -- Vertical (E sobe, SHIFT desce)
+        if FlyKeys.E then moveDir += Vector3.new(0, 1, 0) end
+        if FlyKeys.Shift then moveDir -= Vector3.new(0, 1, 0) end
+        -- Space como atalho extra para subir
+        if FlyKeys.Space and not FlyKeys.E then moveDir += Vector3.new(0, 1, 0) end
+
+        if moveDir.Magnitude > 0 then
+            moveDir = moveDir.Unit * Config.FlySpeed
+        end
 
         bv.Velocity = moveDir
         bg.CFrame = CFrame.new(root.Position, root.Position + cam.CFrame.LookVector)
@@ -967,6 +1030,7 @@ UserInputService.InputBegan:Connect(function(input, gp)
     if input.KeyCode == Enum.KeyCode.A then FlyKeys.A = true end
     if input.KeyCode == Enum.KeyCode.S then FlyKeys.S = true end
     if input.KeyCode == Enum.KeyCode.D then FlyKeys.D = true end
+    if input.KeyCode == Enum.KeyCode.E then FlyKeys.E = true end
     if input.KeyCode == Enum.KeyCode.Space then FlyKeys.Space = true end
     if input.KeyCode == Enum.KeyCode.LeftShift then FlyKeys.Shift = true end
 end)
@@ -975,6 +1039,7 @@ UserInputService.InputEnded:Connect(function(input)
     if input.KeyCode == Enum.KeyCode.A then FlyKeys.A = false end
     if input.KeyCode == Enum.KeyCode.S then FlyKeys.S = false end
     if input.KeyCode == Enum.KeyCode.D then FlyKeys.D = false end
+    if input.KeyCode == Enum.KeyCode.E then FlyKeys.E = false end
     if input.KeyCode == Enum.KeyCode.Space then FlyKeys.Space = false end
     if input.KeyCode == Enum.KeyCode.LeftShift then FlyKeys.Shift = false end
 end)
@@ -1345,7 +1410,7 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
 end)
 
 -- ============================================================
--- AIMBOT
+-- AIMBOT (FIX #2 — Legendary funciona)
 -- ============================================================
 local function updateAimbot()
     if not Config.AimbotPlayers and not Config.AimbotAnimals then
@@ -1399,21 +1464,33 @@ local function updateAimbot()
         local function checkAnimal(a)
             if not isAlive(a) then return end
             if not isAnimalName(a.Name) then return end
-            if Config.AimbotSpecificAnimal ~= "All" and not string.find(a.Name, Config.AimbotSpecificAnimal) then return end
+            if not matchesAnimalFilter(a.Name, Config.AimbotSpecificAnimal) then return end
             local r = getRoot(a); if not r then return end
             local d = (myRoot.Position - r.Position).Magnitude
             if d < bestDist then bestDist = d; bestModel = a; bestRoot = r end
         end
 
+        -- 1) Pasta Animals
         local animalsFolder = Workspace:FindFirstChild("Animals")
         if animalsFolder then
             for _, a in ipairs(animalsFolder:GetDescendants()) do
                 if a:IsA("Model") then pcall(checkAnimal, a) end
             end
         end
+
+        -- 2) Filhos diretos do Workspace
         for _, obj in ipairs(Workspace:GetChildren()) do
             if obj:IsA("Model") and obj ~= char and Players:GetPlayerFromCharacter(obj) == nil then
                 pcall(checkAnimal, obj)
+            end
+        end
+
+        -- 3) Fallback: varre TODOS os descendants se nada foi encontrado
+        if not bestModel then
+            for _, obj in ipairs(Workspace:GetDescendants()) do
+                if obj:IsA("Model") and obj ~= char and Players:GetPlayerFromCharacter(obj) == nil then
+                    pcall(checkAnimal, obj)
+                end
             end
         end
     end
@@ -1519,7 +1596,7 @@ local function updateESP()
     if Config.ESPAnimals then
         local function processAnimal(a)
             if not isAlive(a) then return end
-            if Config.ESPSpecificAnimal ~= "All" and not string.find(a.Name, Config.ESPSpecificAnimal) then return end
+            if not matchesAnimalFilter(a.Name, Config.ESPSpecificAnimal) then return end
             local root = getRoot(a); if not root then return end
             local dist = math.floor((myRoot.Position - root.Position).Magnitude)
             if dist <= Config.ESPMaxDistance then
@@ -1815,9 +1892,12 @@ RunService.Heartbeat:Connect(function()
     end)
 end)
 
+-- E para AimHeld só funciona fora do Fly (evita conflito com Fly pra cima)
 UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
-    if input.KeyCode == Enum.KeyCode.E then State.AimHeld = true end
+    if input.KeyCode == Enum.KeyCode.E and not Config.FlyEnabled then
+        State.AimHeld = true
+    end
 end)
 UserInputService.InputEnded:Connect(function(input)
     if input.KeyCode == Enum.KeyCode.E then State.AimHeld = false end
@@ -1856,73 +1936,55 @@ local CombatLeft  = Tabs.Combat:AddLeftGroupbox("Aimbot")
 local CombatRight = Tabs.Combat:AddRightGroupbox("Wallbang")
 
 CombatLeft:AddToggle("AimbotPlayers", {
-    Text = "Aimbot Jogadores",
-    Default = false,
+    Text = "Aimbot Jogadores", Default = false,
     Tooltip = "Mira automaticamente em jogadores",
     Callback = function(v) Config.AimbotPlayers = v end
 })
 CombatLeft:AddToggle("AimbotAnimals", {
-    Text = "Aimbot Animais",
-    Default = false,
+    Text = "Aimbot Animais", Default = false,
     Tooltip = "Mira automaticamente em animais",
     Callback = function(v) Config.AimbotAnimals = v end
 })
 CombatLeft:AddToggle("TeamCheck", {
-    Text = "Team Check",
-    Default = true,
+    Text = "Team Check", Default = true,
     Tooltip = "Ignora jogadores do mesmo time",
     Callback = function(v) Config.TeamCheck = v end
 })
 CombatLeft:AddDropdown("MyTeam", {
     Text = "Meu Time (Alvo)",
     Values = { "Auto", "Cowboy", "Outlaw" },
-    Default = 1,
-    Multi = false,
+    Default = 1, Multi = false,
     Callback = function(v) Config.MyTeam = v end
 })
 CombatLeft:AddDropdown("AimbotAnimalFilter", {
     Text = "Filtro Animal",
     Values = { "All","Legendary","Rare","Wolf","Coyote","Bison","Bear","GrizzlyBear","BlackBear","Deer","Fox","Moose","Boar","Rabbit" },
-    Default = 1,
-    Multi = false,
+    Default = 1, Multi = false,
     Callback = function(v) Config.AimbotSpecificAnimal = v end
 })
 CombatLeft:AddDropdown("AimMode", {
     Text = "Modo de Mira",
     Values = { "Auto-Lock", "Hold" },
-    Default = 1,
-    Multi = false,
+    Default = 1, Multi = false,
     Callback = function(v) Config.AimMode = v end
 })
 CombatLeft:AddSlider("AimbotFOV", {
-    Text = "FOV",
-    Default = 350,
-    Min = 20,
-    Max = 800,
-    Rounding = 0,
+    Text = "FOV", Default = 350, Min = 20, Max = 800, Rounding = 0,
     Callback = function(v) Config.FOV = v end
 })
 CombatLeft:AddSlider("AimbotSmooth", {
-    Text = "Suavizacao",
-    Default = 1,
-    Min = 0.05,
-    Max = 1,
-    Rounding = 2,
+    Text = "Suavizacao", Default = 1, Min = 0.05, Max = 1, Rounding = 2,
     Callback = function(v) Config.Smoothness = v end
 })
 CombatLeft:AddSlider("AimbotDistance", {
-    Text = "Distancia Max",
-    Default = 300,
-    Min = 50,
-    Max = 2000,
-    Rounding = 0,
+    Text = "Distancia Max", Default = 300, Min = 50, Max = 2000, Rounding = 0,
     Callback = function(v) Config.MaxDistance = v end
 })
 
 CombatRight:AddToggle("Wallbang", {
-    Text = "Atirar Atraves das Paredes",
+    Text = "Atirar Atraves das Paredes (AGRESSIVO)",
     Default = false,
-    Tooltip = "Tiros atravessam paredes (modo otimizado)",
+    Tooltip = "Balas atravessam TUDO — paredes, terreno e mapa",
     Callback = function(v) setWallbang(v) end
 })
 
@@ -1935,40 +1997,31 @@ local ESPRight = Tabs.ESP:AddRightGroupbox("Config")
 ESPLeft:AddDropdown("ESPAnimalFilter", {
     Text = "Filtro Animal",
     Values = { "All","Legendary","Rare","Wolf","Coyote","Bison","Bear","GrizzlyBear","BlackBear","Deer","Fox","Moose","Boar","Rabbit" },
-    Default = 1,
-    Multi = false,
+    Default = 1, Multi = false,
     Callback = function(v) Config.ESPSpecificAnimal = v end
 })
 ESPLeft:AddToggle("ESPAnimals", {
-    Text = "ESP Animais",
-    Default = false,
+    Text = "ESP Animais", Default = false,
     Callback = function(v)
         Config.ESPAnimals = v
         if not v then task.defer(updateESP) end
     end
 })
 ESPLeft:AddToggle("ESPHorses", {
-    Text = "ESP Cavalos",
-    Default = false,
+    Text = "ESP Cavalos", Default = false,
     Callback = function(v) Config.ESPHorses = v end
 })
 ESPLeft:AddToggle("ESPChests", {
-    Text = "ESP Baus",
-    Default = false,
+    Text = "ESP Baus", Default = false,
     Callback = function(v) Config.ESPChests = v end
 })
 ESPLeft:AddToggle("ESPPlayers", {
-    Text = "ESP Jogadores",
-    Default = false,
+    Text = "ESP Jogadores", Default = false,
     Callback = function(v) Config.ESPPlayers = v end
 })
 
 ESPRight:AddSlider("ESPMaxDistance", {
-    Text = "Distancia Max ESP",
-    Default = 1200,
-    Min = 100,
-    Max = 5000,
-    Rounding = 0,
+    Text = "Distancia Max ESP", Default = 1200, Min = 100, Max = 5000, Rounding = 0,
     Callback = function(v) Config.ESPMaxDistance = v end
 })
 ESPRight:AddButton({
@@ -1987,42 +2040,33 @@ local PlayerLeft  = Tabs.Player:AddLeftGroupbox("Movimento")
 local PlayerRight = Tabs.Player:AddRightGroupbox("Cavalo / TP Animal")
 
 PlayerLeft:AddToggle("SpeedHack", {
-    Text = "Speed Hack",
-    Default = false,
+    Text = "Speed Hack", Default = false,
     Callback = function(v) Config.SpeedEnabled = v end
 })
 PlayerLeft:AddSlider("SpeedValue", {
-    Text = "Velocidade",
-    Default = 60,
-    Min = 16,
-    Max = 60,
-    Rounding = 0,
+    Text = "Velocidade", Default = 60, Min = 16, Max = 60, Rounding = 0,
     Callback = function(v) Config.SpeedValue = v end
 })
 PlayerLeft:AddToggle("JumpPower", {
-    Text = "Jump Power",
-    Default = false,
+    Text = "Jump Power", Default = false,
     Callback = function(v) Config.JumpEnabled = v end
 })
 PlayerLeft:AddSlider("JumpValue", {
-    Text = "Altura do Pulo",
-    Default = 120,
-    Min = 50,
-    Max = 500,
-    Rounding = 0,
+    Text = "Altura do Pulo", Default = 120, Min = 50, Max = 500, Rounding = 0,
     Callback = function(v) Config.JumpValue = v end
 })
 PlayerLeft:AddToggle("Fly", {
-    Text = "Fly",
+    Text = "Fly  [E = subir | SHIFT = descer]",
     Default = false,
-    Tooltip = "Protecao agressiva — imortal no Fly",
+    Tooltip = "W/A/S/D move, E sobe, SHIFT desce. Protecao agressiva — imortal no Fly",
     Callback = function(v)
         Config.FlyEnabled = v
         if v then
+            State.AimHeld = false
             setHardProtection(true)
             enforceFlyProtection()
             startFly()
-            Library:Notify("Fly ativado — protecao agressiva!", 4)
+            Library:Notify("Fly ativado — E = subir | SHIFT = descer | W/A/S/D = mover", 5)
         else
             stopFly()
             local char = LocalPlayer.Character
@@ -2037,21 +2081,15 @@ PlayerLeft:AddToggle("Fly", {
     end
 })
 PlayerLeft:AddSlider("FlySpeed", {
-    Text = "Velocidade do Fly",
-    Default = 80,
-    Min = 20,
-    Max = 300,
-    Rounding = 0,
+    Text = "Velocidade do Fly", Default = 80, Min = 20, Max = 300, Rounding = 0,
     Callback = function(v) Config.FlySpeed = v end
 })
 PlayerLeft:AddToggle("Noclip", {
-    Text = "Noclip",
-    Default = false,
+    Text = "Noclip", Default = false,
     Callback = function(v) Config.Noclip = v end
 })
 PlayerLeft:AddToggle("AntiFall", {
-    Text = "Anti Fall",
-    Default = false,
+    Text = "Anti Fall", Default = false,
     Callback = function(v)
         Config.AntiFallAll = v
         if v then
@@ -2098,8 +2136,7 @@ PlayerRight:AddButton({
 PlayerRight:AddDropdown("TPRarity", {
     Text = "Raridade",
     Values = { "All", "Legendary", "Rare", "Comum" },
-    Default = 1,
-    Multi = false,
+    Default = 1, Multi = false,
     Callback = function(v) Config.AnimalTPRarity = v end
 })
 PlayerRight:AddButton({
@@ -2107,11 +2144,7 @@ PlayerRight:AddButton({
     Func = function() teleportToNearestAnimalByRarity(Config.AnimalTPRarity) end
 })
 PlayerRight:AddSlider("TPSpeed", {
-    Text = "Velocidade do TP",
-    Default = 350,
-    Min = 100,
-    Max = 800,
-    Rounding = 0,
+    Text = "Velocidade do TP", Default = 350, Min = 100, Max = 800, Rounding = 0,
     Callback = function(v) Config.TeleportSpeed = v end
 })
 PlayerRight:AddButton({
@@ -2129,8 +2162,7 @@ local ClientLeft  = Tabs.Client:AddLeftGroupbox("Notificacoes / Tempo")
 local ClientRight = Tabs.Client:AddRightGroupbox("Visual / Performance")
 
 ClientLeft:AddToggle("JoinLeaveNotify", {
-    Text = "Notificacoes de Entrada/Saida",
-    Default = false,
+    Text = "Notificacoes de Entrada/Saida", Default = false,
     Callback = function(v)
         Config.JoinLeaveNotify = v
         if v then
@@ -2140,35 +2172,27 @@ ClientLeft:AddToggle("JoinLeaveNotify", {
     end
 })
 ClientLeft:AddToggle("ForceDay", {
-    Text = "Day Time",
-    Default = false,
+    Text = "Day Time", Default = false,
     Callback = function(v) setForceTime(v and "day" or nil) end
 })
 ClientLeft:AddToggle("ForceNight", {
-    Text = "Night Time",
-    Default = false,
+    Text = "Night Time", Default = false,
     Callback = function(v) setForceTime(v and "night" or nil) end
 })
 
 ClientRight:AddSlider("CameraFOV", {
-    Text = "FOV Camera",
-    Default = 70,
-    Min = 40,
-    Max = 120,
-    Rounding = 0,
+    Text = "FOV Camera", Default = 70, Min = 40, Max = 120, Rounding = 0,
     Callback = function(v)
         Config.CameraFOV = v
         if Workspace.CurrentCamera then Workspace.CurrentCamera.FieldOfView = v end
     end
 })
 ClientRight:AddToggle("Fullbright", {
-    Text = "Fullbright",
-    Default = false,
+    Text = "Fullbright", Default = false,
     Callback = function(v) setFullbright(v) end
 })
 ClientRight:AddToggle("Xray", {
-    Text = "Xray",
-    Default = false,
+    Text = "Xray", Default = false,
     Callback = function(v) setXray(v) end
 })
 ClientRight:AddButton({
@@ -2206,8 +2230,7 @@ local CmdLeft  = Tabs.Commands:AddLeftGroupbox("Fling / Utilidades")
 local CmdRight = Tabs.Commands:AddRightGroupbox("Goto Instantaneo")
 
 CmdLeft:AddToggle("WalkFling", {
-    Text = "WalkFling",
-    Default = false,
+    Text = "WalkFling", Default = false,
     Callback = function(v)
         if v then startWalkFling() else stopWalkFling() end
     end
@@ -2275,8 +2298,7 @@ end
 local GotoDropdown = CmdRight:AddDropdown("GotoTarget", {
     Text = "Jogador",
     Values = getOtherPlayerList(),
-    Default = 1,
-    Multi = false,
+    Default = 1, Multi = false,
     Callback = function(v)
         if v and v ~= "Nenhum" then Config.GotoTarget = v else Config.GotoTarget = nil end
     end
@@ -2385,13 +2407,11 @@ local AntiLeft = Tabs.AntiKicks:AddLeftGroupbox("Anti Kicks")
 local AntiRight = Tabs.AntiKicks:AddRightGroupbox("Anti Input")
 
 AntiLeft:AddToggle("BestAntiKick", {
-    Text = "Best Anti-Kick",
-    Default = false,
+    Text = "Best Anti-Kick", Default = false,
     Callback = function(v) toggleBestAntiKick(v) end
 })
 AntiLeft:AddToggle("BestBestAntiKick", {
-    Text = "Best Best Anti-Kick",
-    Default = false,
+    Text = "Best Best Anti-Kick", Default = false,
     Callback = function(v)
         setBestBestAntiKick(v)
         if v then Library:Notify("Best Best Anti-Kick ativado!", 4) end
@@ -2399,8 +2419,7 @@ AntiLeft:AddToggle("BestBestAntiKick", {
 })
 
 AntiRight:AddToggle("AntiInput", {
-    Text = "Anti Input",
-    Default = false,
+    Text = "Anti Input", Default = false,
     Callback = function(v)
         Config.AntiInput = v
         setAntiInput(v)
@@ -2408,11 +2427,7 @@ AntiRight:AddToggle("AntiInput", {
     end
 })
 AntiRight:AddSlider("AntiInputDist", {
-    Text = "Distancia Max",
-    Default = 50,
-    Min = 10,
-    Max = 200,
-    Rounding = 0,
+    Text = "Distancia Max", Default = 50, Min = 10, Max = 200, Rounding = 0,
     Callback = function(v) Config.AntiInputMaxDistance = v end
 })
 
