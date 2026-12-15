@@ -1,11 +1,15 @@
 -- ============================================================
--- CHOCO HUB | Westbound
--- + Aimbot simples (1 funcao - TeamCheck)
--- + Montar no Proprio Cavalo (auto spawn + driver seat)
--- + KEY SYSTEM (key: ChocoBestScript)
--- + FIX Cavalo / FIX Reset | SEM emojis | SEM Blacklist
+-- CHOCO HUB v1.0 | Westbound
+-- KEY: ChocoBestScript
+-- + Aimbot simples (TeamCheck)
+-- + Montar no Meu Cavalo (Auto-Spawn + Driver Seat FIX)
+-- + KEY SYSTEM | SEM Blacklist | SEM Debug | SEM emojis
 -- Tecla do Menu: CTRL DIREITO
 -- ============================================================
+
+print("[Choco Hub] Script carregado!")
+print("[Choco Hub] Key: ChocoBestScript")
+print("[Choco Hub] Versao: Choco Hub v1.0")
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -252,15 +256,18 @@ local function hasOwner(horse)
     return false
 end
 
--- FIX v42: prioriza VehicleSeat (motorista) em vez de qualquer Seat
+-- ============================================================
+-- FIX CAVALO: prioriza DRIVER seat (VehicleSeat)
+-- ============================================================
 local function getHorseSeat(horse)
     if not horse then return nil end
 
-    -- Prioridade 1: nomes especificos de driver
+    -- Prioridade 1: nome contem driver/motorista/front/main/rider/pilot/control/drive
     for _, obj in ipairs(horse:GetDescendants()) do
         if obj:IsA("VehicleSeat") or obj:IsA("Seat") then
             local n = obj.Name:lower()
-            if n:find("driver") or n:find("motorista") or n:find("front") or n:find("main") or n:find("rider") or n:find("pilot") then
+            if n:find("driver") or n:find("motorista") or n:find("front") or n:find("main")
+               or n:find("rider") or n:find("pilot") or n:find("control") or n:find("drive") then
                 return obj
             end
         end
@@ -268,17 +275,32 @@ local function getHorseSeat(horse)
 
     -- Prioridade 2: VehicleSeat (motorista padrao do Roblox)
     for _, obj in ipairs(horse:GetDescendants()) do
-        if obj:IsA("VehicleSeat") then
-            return obj
-        end
+        if obj:IsA("VehicleSeat") then return obj end
     end
 
-    -- Prioridade 3: qualquer Seat (passageiro - ultimo recurso)
-    for _, obj in ipairs(horse:GetDescendants()) do
-        if obj:IsA("Seat") then
-            return obj
+    -- Prioridade 3: Seat mais perto da cabeca/frente do cavalo
+    local head = horse:FindFirstChild("Head") or horse:FindFirstChild("Front") or horse:FindFirstChild("HeadPart")
+    if head and head:IsA("BasePart") then
+        local closestSeat, closestDist = nil, math.huge
+        for _, obj in ipairs(horse:GetDescendants()) do
+            if obj:IsA("Seat") then
+                local d = (obj.Position - head.Position).Magnitude
+                if d < closestDist then closestSeat = obj; closestDist = d end
+            end
         end
+        if closestSeat then return closestSeat end
     end
+
+    -- Prioridade 4: Seat com maior Y (motorista geralmente mais alto)
+    local seats = {}
+    for _, obj in ipairs(horse:GetDescendants()) do
+        if obj:IsA("Seat") then table.insert(seats, obj) end
+    end
+    if #seats > 1 then
+        table.sort(seats, function(a, b) return a.Position.Y > b.Position.Y end)
+        return seats[1]
+    end
+    if #seats == 1 then return seats[1] end
 
     return nil
 end
@@ -322,7 +344,6 @@ local function mountOnHorse(horse)
     local seat = getHorseSeat(horse)
     if not seat then return false, "Cavalo sem Seat" end
 
-    -- FIX v42: se ja esta montado mas no seat errado, desmonta primeiro
     if hum.SeatPart then
         if hum.SeatPart == seat then
             return true, "Ja estava no lugar certo ("..seat.Name..")"
@@ -332,9 +353,7 @@ local function mountOnHorse(horse)
         end
     end
 
-    pcall(function()
-        myRoot.CFrame = seat.CFrame + Vector3.new(0, 3, 0)
-    end)
+    pcall(function() myRoot.CFrame = seat.CFrame + Vector3.new(0, 3, 0) end)
     task.wait(0.1)
 
     local ok = pcall(function() seat:Sit(hum) end)
@@ -348,7 +367,6 @@ end
 local function spawnHorseNearPlayer()
     local template = findHorseTemplate()
     if not template then return nil end
-
     local char = LocalPlayer.Character
     if not char then return nil end
     local myRoot = getRoot(char)
@@ -488,9 +506,7 @@ local function installHardProtection()
         if hookfunction and char.BreakJoints then
             HardProtect.OldBreakJoints = char.BreakJoints
             hookfunction(char.BreakJoints, newcclosure(function(self, ...)
-                if HardProtect.Enabled and self == LocalPlayer.Character and not checkcaller() and not State.ManualReset then
-                    return
-                end
+                if HardProtect.Enabled and self == LocalPlayer.Character and not checkcaller() and not State.ManualReset then return end
                 return HardProtect.OldBreakJoints(self, ...)
             end))
         end
@@ -511,9 +527,7 @@ local function installHardProtection()
                     if typeof(value) == "number" and value <= 0 then
                         return HardProtect.OldNewIndex(self, key, value)
                     end
-                    if typeof(value) == "number" and value < self.MaxHealth then
-                        return
-                    end
+                    if typeof(value) == "number" and value < self.MaxHealth then return end
                 end
                 return HardProtect.OldNewIndex(self, key, value)
             end)
@@ -574,9 +588,7 @@ local function enforceFallProtection()
 
     pcall(function()
         local s = hum:GetState()
-        if s == Enum.HumanoidStateType.Dead then
-            hum:ChangeState(Enum.HumanoidStateType.Running)
-        end
+        if s == Enum.HumanoidStateType.Dead then hum:ChangeState(Enum.HumanoidStateType.Running) end
     end)
 
     if hum.PlatformStand and not State.Teleporting then
@@ -601,9 +613,7 @@ local function enforceFallProtection()
 
     if root and not State.Teleporting and not isSeated(hum) then
         local v = root.Velocity
-        if v.Y < -50 then
-            root.Velocity = Vector3.new(v.X, -50, v.Z)
-        end
+        if v.Y < -50 then root.Velocity = Vector3.new(v.X, -50, v.Z) end
     end
 end
 
@@ -630,13 +640,9 @@ local function installAntiInputHooks()
                    and self.Name == "HumanoidRootPart"
                    and self.Parent == LocalPlayer.Character
                    and not checkcaller() then
-                    if State.ManualReset then
-                        return AntiInput.OldNewIndex(self, key, value)
-                    end
+                    if State.ManualReset then return AntiInput.OldNewIndex(self, key, value) end
                     local hum = self.Parent:FindFirstChildOfClass("Humanoid")
-                    if hum and hum.Health <= 0 then
-                        return AntiInput.OldNewIndex(self, key, value)
-                    end
+                    if hum and hum.Health <= 0 then return AntiInput.OldNewIndex(self, key, value) end
                     if typeof(value) == "CFrame" then
                         local dist = (value.Position - self.Position).Magnitude
                         if dist > Config.AntiInputMaxDistance then return end
@@ -736,20 +742,14 @@ local function safeTeleport(targetCFrame, speed, trackFn)
     Teleport.Connection = RunService.Heartbeat:Connect(function(dt)
         pcall(function()
             if not Teleport.Active then return end
-            if not root or not root.Parent or not hum or not hum.Parent then
-                stopTeleport()
-                return
-            end
+            if not root or not root.Parent or not hum or not hum.Parent then stopTeleport(); return end
 
             elapsed = elapsed + dt
 
             if trackFn and elapsed - lastGoalUpdate > 0.05 then
                 lastGoalUpdate = elapsed
                 local newCF = trackFn()
-                if newCF then
-                    goalPos = newCF.Position
-                    State.LastTeleportPos = goalPos
-                end
+                if newCF then goalPos = newCF.Position; State.LastTeleportPos = goalPos end
             end
 
             local currentDist = (goalPos - root.Position).Magnitude
@@ -762,9 +762,7 @@ local function safeTeleport(targetCFrame, speed, trackFn)
                 root.Velocity = Vector3.new(0, 0, 0)
                 pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
                 stopTeleport()
-                task.delay(30, function()
-                    if not wasAntiFall then Config.AntiFallAll = false end
-                end)
+                task.delay(30, function() if not wasAntiFall then Config.AntiFallAll = false end end)
                 return
             end
 
@@ -775,9 +773,7 @@ local function safeTeleport(targetCFrame, speed, trackFn)
 
             pcall(function()
                 local s = hum:GetState()
-                if s == Enum.HumanoidStateType.Freefall
-                   or s == Enum.HumanoidStateType.Physics
-                   or s == Enum.HumanoidStateType.Jumping then
+                if s == Enum.HumanoidStateType.Freefall or s == Enum.HumanoidStateType.Physics or s == Enum.HumanoidStateType.Jumping then
                     hum:ChangeState(Enum.HumanoidStateType.Running)
                 end
             end)
@@ -936,7 +932,7 @@ local function setBestBestAntiKick(state)
 end
 
 -- ============================================================
--- AIMBOT SIMPLES (sem Blacklist)
+-- AIMBOT SIMPLES
 -- ============================================================
 local function updateAimbot()
     if not Config.AimbotPlayers and not Config.AimbotAnimals then
@@ -951,15 +947,9 @@ local function updateAimbot()
 
     Camera = Workspace.CurrentCamera
     local char = LocalPlayer.Character
-    if not char or not Camera then
-        State.LockedTarget = nil
-        return
-    end
+    if not char or not Camera then State.LockedTarget = nil; return end
     local myRoot = getRoot(char)
-    if not myRoot then
-        State.LockedTarget = nil
-        return
-    end
+    if not myRoot then State.LockedTarget = nil; return end
 
     local myTeam = getMyTeamType()
     local bestModel = nil
@@ -970,11 +960,9 @@ local function updateAimbot()
         for _, p in ipairs(Players:GetPlayers()) do
             if p ~= LocalPlayer and isAlive(p.Character) then
                 local skip = false
-
                 if Config.TeamCheck and myTeam ~= "Neutral" then
                     if getTeamType(p) == myTeam then skip = true end
                 end
-
                 if not skip then
                     local r = getRoot(p.Character)
                     if r then
@@ -1405,10 +1393,7 @@ RunService.Heartbeat:Connect(function()
         local root = getRoot(char)
 
         if hum and Config.SpeedEnabled then hum.WalkSpeed = Config.SpeedValue end
-        if hum and Config.JumpEnabled then
-            hum.UseJumpPower = true
-            hum.JumpPower = Config.JumpValue
-        end
+        if hum and Config.JumpEnabled then hum.UseJumpPower = true; hum.JumpPower = Config.JumpValue end
 
         if Config.Noclip or State.WalkFlinging then
             if not isNearSeat(char) then
@@ -1417,9 +1402,7 @@ RunService.Heartbeat:Connect(function()
                 end
             else
                 for _, p in ipairs(char:GetDescendants()) do
-                    if p:IsA("BasePart") and p.Name ~= "HumanoidRootPart" then
-                        p.CanCollide = true
-                    end
+                    if p:IsA("BasePart") and p.Name ~= "HumanoidRootPart" then p.CanCollide = true end
                 end
             end
         end
@@ -1459,69 +1442,38 @@ local mainUIBuilt = false
 
 local Window = Rayfield:CreateWindow({
     Name = "Choco Hub",
-    LoadingTitle = "Carregando...",
-    LoadingSubtitle = "Choco Hub",
+    LoadingTitle = "Choco Hub",
+    LoadingSubtitle = "Carregando...",
     Theme = "Default",
     ToggleUIKeybind = Enum.KeyCode.RightControl,
     ConfigurationSaving = { Enabled = false },
     KeySystem = false,
 })
 
+print("[Choco Hub] Window criada: Choco Hub")
+
 -- ============================================================
--- FUNCAO QUE CONSTROI AS ABAS PRINCIPAIS (so apos key valida)
+-- BUILD MAIN UI (so apos key valida)
 -- ============================================================
 local function buildMainUI()
     if mainUIBuilt then return end
     mainUIBuilt = true
+    print("[Choco Hub] Construindo abas principais...")
 
-    -- ABA COMBAT
+    -- COMBAT
     local CombatTab = Window:CreateTab("Combat", nil)
     CombatTab:CreateSection("Aimbot")
-
     CombatTab:CreateToggle({ Name = "Aimbot Jogadores", CurrentValue = false, Callback = function(v) Config.AimbotPlayers = v end })
     CombatTab:CreateToggle({ Name = "Aimbot Animais", CurrentValue = false, Callback = function(v) Config.AimbotAnimals = v end })
-
-    CombatTab:CreateToggle({
-        Name = "Nao mirar em aliados (TeamCheck)",
-        CurrentValue = true,
-        Callback = function(v) Config.TeamCheck = v end
-    })
-
-    CombatTab:CreateDropdown({
-        Name = "Meu Time",
-        Options = {"Auto", "Cowboy", "Outlaw"},
-        CurrentOption = "Auto",
-        Callback = function(v)
-            if type(v) == "table" then v = v[1] end
-            Config.MyTeam = v
-        end
-    })
-
-    CombatTab:CreateDropdown({
-        Name = "Filtro Animal",
-        Options = {"All", "Legendary", "Rare", "Wolf", "Coyote", "Bison", "Bear", "GrizzlyBear", "BlackBear", "Deer", "Fox", "Moose", "Boar", "Rabbit"},
-        CurrentOption = "All",
-        Callback = function(v)
-            if type(v) == "table" then v = v[1] end
-            Config.AimbotSpecificAnimal = v
-        end
-    })
-
-    CombatTab:CreateDropdown({
-        Name = "Modo de Mira",
-        Options = {"Auto-Lock", "Hold"},
-        CurrentOption = "Auto-Lock",
-        Callback = function(v)
-            if type(v) == "table" then v = v[1] end
-            Config.AimMode = v
-        end
-    })
-
+    CombatTab:CreateToggle({ Name = "Nao mirar em aliados (TeamCheck)", CurrentValue = true, Callback = function(v) Config.TeamCheck = v end })
+    CombatTab:CreateDropdown({ Name = "Meu Time", Options = {"Auto", "Cowboy", "Outlaw"}, CurrentOption = "Auto", Callback = function(v) if type(v) == "table" then v = v[1] end; Config.MyTeam = v end })
+    CombatTab:CreateDropdown({ Name = "Filtro Animal", Options = {"All", "Legendary", "Rare", "Wolf", "Coyote", "Bison", "Bear", "GrizzlyBear", "BlackBear", "Deer", "Fox", "Moose", "Boar", "Rabbit"}, CurrentOption = "All", Callback = function(v) if type(v) == "table" then v = v[1] end; Config.AimbotSpecificAnimal = v end })
+    CombatTab:CreateDropdown({ Name = "Modo de Mira", Options = {"Auto-Lock", "Hold"}, CurrentOption = "Auto-Lock", Callback = function(v) if type(v) == "table" then v = v[1] end; Config.AimMode = v end })
     CombatTab:CreateSlider({ Name = "FOV", Range = {20, 800}, Increment = 10, CurrentValue = 350, Callback = function(v) Config.FOV = v end })
     CombatTab:CreateSlider({ Name = "Suavizacao", Range = {0.05, 1}, Increment = 0.01, CurrentValue = 1, Callback = function(v) Config.Smoothness = v end })
     CombatTab:CreateSlider({ Name = "Distancia Max", Range = {50, 2000}, Increment = 50, CurrentValue = 300, Callback = function(v) Config.MaxDistance = v end })
 
-    -- ABA ESP
+    -- ESP
     local VisualTab = Window:CreateTab("ESP", nil)
     VisualTab:CreateSection("Entidades")
     VisualTab:CreateDropdown({ Name = "Filtro Animal", Options = {"All", "Legendary", "Rare", "Wolf", "Coyote", "Bison", "Bear", "GrizzlyBear", "BlackBear", "Deer", "Fox", "Moose", "Boar", "Rabbit"}, CurrentOption = "All", Callback = function(v) if type(v) == "table" then v = v[1] end; Config.ESPSpecificAnimal = v end })
@@ -1532,14 +1484,13 @@ local function buildMainUI()
     VisualTab:CreateSlider({ Name = "Distancia Max ESP", Range = {100, 5000}, Increment = 100, CurrentValue = 1200, Callback = function(v) Config.ESPMaxDistance = v end })
     VisualTab:CreateButton({ Name = "Limpar todo ESP agora", Callback = function() clearAllESP(); Rayfield:Notify({Title = "ESP", Content = "Cache limpo!", Duration = 3}) end })
 
-    -- ABA PLAYER
+    -- PLAYER
     local PlayerTab = Window:CreateTab("Player", nil)
     PlayerTab:CreateSection("Movimento")
     PlayerTab:CreateToggle({ Name = "Speed Hack", CurrentValue = false, Callback = function(v) Config.SpeedEnabled = v end })
     PlayerTab:CreateSlider({ Name = "Velocidade", Range = {16, 60}, Increment = 1, CurrentValue = 60, Callback = function(v) Config.SpeedValue = v end })
     PlayerTab:CreateToggle({ Name = "Jump Power", CurrentValue = false, Callback = function(v) Config.JumpEnabled = v end })
     PlayerTab:CreateSlider({ Name = "Altura do Pulo", Range = {50, 500}, Increment = 10, CurrentValue = 120, Callback = function(v) Config.JumpValue = v end })
-
     PlayerTab:CreateToggle({
         Name = "Voo (Fly) - Seguro",
         CurrentValue = false,
@@ -1560,7 +1511,6 @@ local function buildMainUI()
     })
     PlayerTab:CreateSlider({ Name = "Velocidade do Voo", Range = {20, 300}, Increment = 5, CurrentValue = 80, Callback = function(v) Config.FlySpeed = v end })
     PlayerTab:CreateToggle({ Name = "Noclip", CurrentValue = false, Callback = function(v) Config.Noclip = v end })
-
     PlayerTab:CreateToggle({
         Name = "Anti Fall (Fall + Ragdoll + Hooks + Died + Velocity Clamp)",
         CurrentValue = false,
@@ -1582,7 +1532,7 @@ local function buildMainUI()
                         hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, false)
                     end
                 end
-                Rayfield:Notify({Title = "Anti Fall", Content = "Nao desmonta mais do cavalo! Anti-ragdoll + Health + Died.", Duration = 5})
+                Rayfield:Notify({Title = "Anti Fall", Content = "Anti-ragdoll + Health + Died + Velocity Clamp.", Duration = 5})
             end
         end
     })
@@ -1590,17 +1540,12 @@ local function buildMainUI()
     -- CAVALO
     PlayerTab:CreateSection("Cavalo")
     PlayerTab:CreateButton({
-        Name = "Montar no Proprio Cavalo (Auto Spawn)",
+        Name = "Montar no Meu Cavalo (Auto-Spawn)",
         Callback = function()
             local ok, msg = mountMyHorse()
-            Rayfield:Notify({
-                Title = "Cavalo",
-                Content = msg,
-                Duration = 5
-            })
+            Rayfield:Notify({Title = "Cavalo", Content = msg, Duration = 5})
         end
     })
-
     PlayerTab:CreateButton({
         Name = "Desmontar do Cavalo",
         Callback = function()
@@ -1616,26 +1561,24 @@ local function buildMainUI()
         end
     })
 
-    -- TP para Animal
+    -- TP ANIMAL
     PlayerTab:CreateSection("TP para Animal")
     PlayerTab:CreateDropdown({ Name = "Raridade do Animal", Options = {"All", "Legendary", "Rare", "Comum"}, CurrentOption = "Legendary", Callback = function(v) if type(v) == "table" then v = v[1] end; Config.AnimalTPRarity = v end })
     PlayerTab:CreateButton({ Name = "TP no animal mais proximo dessa raridade", Callback = function() teleportToNearestAnimalByRarity(Config.AnimalTPRarity) end })
     PlayerTab:CreateSlider({ Name = "Velocidade do Teleporte", Range = {100, 800}, Increment = 25, CurrentValue = 350, Callback = function(v) Config.TeleportSpeed = v end })
     PlayerTab:CreateButton({ Name = "Parar Teleporte", Callback = function() stopTeleport(); Rayfield:Notify({Title = "TP", Content = "Parado!", Duration = 2}) end })
 
-    -- ABA CLIENT
+    -- CLIENT
     local ClientTab = Window:CreateTab("Client", nil)
     ClientTab:CreateSection("Tempo")
     ClientTab:CreateToggle({ Name = "Forcar Day Time", CurrentValue = false, Callback = function(v) if v then setForceTime("day") else setForceTime(nil) end end })
     ClientTab:CreateToggle({ Name = "Forcar Night Time", CurrentValue = false, Callback = function(v) if v then setForceTime("night") else setForceTime(nil) end end })
-
     ClientTab:CreateSection("Visual")
     ClientTab:CreateSlider({ Name = "FOV da Visao (Camera)", Range = {40, 120}, Increment = 1, CurrentValue = 70, Callback = function(v) Config.CameraFOV = v; if Workspace.CurrentCamera then Workspace.CurrentCamera.FieldOfView = v end end })
     ClientTab:CreateToggle({ Name = "Fullbright (real)", CurrentValue = false, Callback = function(v) setFullbright(v) end })
     ClientTab:CreateToggle({ Name = "Xray", CurrentValue = false, Callback = function(v) setXray(v) end })
     ClientTab:CreateButton({ Name = "Remove Fog", Callback = function() Lighting.FogEnd = 1000000; Lighting.FogStart = 0 end })
     ClientTab:CreateButton({ Name = "No Shadows", Callback = function() Lighting.GlobalShadows = false end })
-
     ClientTab:CreateSection("Performance")
     ClientTab:CreateButton({
         Name = "FPS Boost",
@@ -1651,11 +1594,10 @@ local function buildMainUI()
         end
     })
 
-    -- ABA COMANDOS
+    -- COMANDOS
     local CmdTab = Window:CreateTab("Comandos", nil)
     CmdTab:CreateSection("Fling")
     CmdTab:CreateToggle({ Name = "WalkFling", CurrentValue = false, Callback = function(v) if v then startWalkFling() else stopWalkFling() end end })
-
     CmdTab:CreateSection("Utilidades")
     CmdTab:CreateButton({ Name = "Rejoin Server", Callback = function() game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer) end })
     CmdTab:CreateButton({
@@ -1672,7 +1614,6 @@ local function buildMainUI()
             if #servers > 0 then ts:TeleportToPlaceInstance(game.PlaceId, servers[math.random(1, #servers)], LocalPlayer) end
         end
     })
-
     CmdTab:CreateSection("Teleport / Player")
     CmdTab:CreateButton({
         Name = "Goto (jogador mais proximo)",
@@ -1783,7 +1724,6 @@ local function buildMainUI()
             task.delay(5, function() State.ManualReset = false end)
         end
     })
-
     CmdTab:CreateButton({
         Name = "Infinite Jump",
         Callback = function()
@@ -1797,7 +1737,7 @@ local function buildMainUI()
     CmdTab:CreateButton({ Name = "Copy JobId", Callback = function() if setclipboard then setclipboard(game.JobId) end; Rayfield:Notify({Title = "JobId", Content = "Copiado!", Duration = 3}) end })
     CmdTab:CreateButton({ Name = "Copy PlaceId", Callback = function() if setclipboard then setclipboard(tostring(game.PlaceId)) end; Rayfield:Notify({Title = "PlaceId", Content = "Copiado!", Duration = 3}) end })
 
-    -- ABA ANTI KICKS
+    -- ANTI KICKS
     local ExploitTab = Window:CreateTab("Anti Kicks", nil)
     ExploitTab:CreateSection("Anti-Kicks Individuais")
     ExploitTab:CreateToggle({ Name = "1. Namecall", CurrentValue = false, Callback = function(v) toggleNamecallAntiKick(v) end })
@@ -1805,7 +1745,6 @@ local function buildMainUI()
     ExploitTab:CreateToggle({ Name = "3. Players Service", CurrentValue = false, Callback = function(v) togglePlayersKickAntiKick(v) end })
     ExploitTab:CreateToggle({ Name = "4. Metatable Index", CurrentValue = false, Callback = function(v) toggleIndexAntiKick(v) end })
     ExploitTab:CreateToggle({ Name = "5. BEST ANTI-KICK", CurrentValue = false, Callback = function(v) toggleBestAntiKick(v) end })
-
     ExploitTab:CreateSection("Master")
     ExploitTab:CreateToggle({
         Name = "Best Best ANTI KICK (TUDO)",
@@ -1815,7 +1754,6 @@ local function buildMainUI()
             if v then Rayfield:Notify({Title = "Best Best ANTI KICK", Content = "Todos os 5 ativados!", Duration = 5}) end
         end
     })
-
     ExploitTab:CreateSection("Anti Input")
     ExploitTab:CreateToggle({
         Name = "Anti Input (bloqueia teleporte de anti-cheat)",
@@ -1823,10 +1761,12 @@ local function buildMainUI()
         Callback = function(v)
             Config.AntiInput = v
             setAntiInput(v)
-            if v then Rayfield:Notify({Title = "Anti Input", Content = "Bloqueia teleportes. NAO bloqueia durante reset/respawn.", Duration = 5}) end
+            if v then Rayfield:Notify({Title = "Anti Input", Content = "Bloqueia teleportes.", Duration = 5}) end
         end
     })
     ExploitTab:CreateSlider({ Name = "Distancia max. permitida", Range = {10, 200}, Increment = 5, CurrentValue = 50, Callback = function(v) Config.AntiInputMaxDistance = v end })
+
+    print("[Choco Hub] Abas principais construidas!")
 end
 
 -- ============================================================
@@ -1840,9 +1780,7 @@ KeyTab:CreateInput({
     CurrentValue = "",
     PlaceholderText = "ChocoBestScript",
     RemoveTextAfterFocusLost = false,
-    Callback = function(text)
-        enteredKey = text
-    end
+    Callback = function(text) enteredKey = text end
 })
 
 KeyTab:CreateButton({
@@ -1852,24 +1790,14 @@ KeyTab:CreateButton({
             if not keyUnlocked then
                 keyUnlocked = true
                 buildMainUI()
-                Rayfield:Notify({
-                    Title = "Choco Hub",
-                    Content = "Key valida! Bem vindo!",
-                    Duration = 5
-                })
+                print("[Choco Hub] KEY VALIDADA! Abas liberadas.")
+                Rayfield:Notify({Title = "Choco Hub", Content = "Key valida! Bem vindo!", Duration = 5})
             else
-                Rayfield:Notify({
-                    Title = "Choco Hub",
-                    Content = "Key ja foi validada!",
-                    Duration = 3
-                })
+                Rayfield:Notify({Title = "Choco Hub", Content = "Key ja foi validada!", Duration = 3})
             end
         else
-            Rayfield:Notify({
-                Title = "Choco Hub",
-                Content = "Key invalida! Tente novamente.",
-                Duration = 3
-            })
+            print("[Choco Hub] Key invalida: "..tostring(enteredKey))
+            Rayfield:Notify({Title = "Choco Hub", Content = "Key invalida! Tente novamente.", Duration = 3})
         end
     end
 })
@@ -1889,6 +1817,8 @@ end)
 
 Rayfield:Notify({
     Title = "Choco Hub",
-    Content = "Bem vindo! Coloque a key na aba Key para liberar o script.",
-    Duration = 7,
+    Content = "Bem vindo! Digite a key na aba Key: ChocoBestScript",
+    Duration = 8,
 })
+
+print("[Choco Hub] Script pronto! Key: ChocoBestScript")
