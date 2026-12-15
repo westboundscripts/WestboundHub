@@ -1,9 +1,9 @@
 -- ============================================================
--- WESTBOUND TITAN HUB v31 | BEST HUNTER EDITION
--- + Anti Fall (TUDO) | Best Best ANTI KICK | Anti Input
--- + Safe Teleport v31 (Anti Fall em voo longo)
--- + Goto em jogador específico | Goto no mais próximo
--- + Aba "Anti Kicks" | SEM Spectate | SEM God Mode
+-- WESTBOUND TITAN HUB v32 | BEST HUNTER EDITION
+-- + Anti Fall v32 (Freefall/Physics disabled)
+-- + Safe Teleport v32 (dynamic tracking)
+-- + Best Best ANTI KICK | Anti Input
+-- + Aba "Anti Kicks" | SEM Spectate | SEM God Mode | SEM Bang
 -- Tecla do Menu: CTRL DIREITO
 -- ============================================================
 
@@ -77,15 +77,13 @@ local State = {
     FOVCircle = nil,
     ESPCache = {},
     WalkFlinging = false,
-    BangLoop = nil,
-    BangAnim = nil,
-    BangTrack = nil,
     Fullbright = false,
     Xray = false,
     DayNightConnection = nil,
     FullbrightConnection = nil,
     XrayPlayerHighlights = {},
     Teleporting = false,
+    FreefallWarn = 0,
 }
 
 -- ============================================================
@@ -118,7 +116,7 @@ local function getTeamType(plr)
 end
 
 -- ============================================================
--- HARD PROTECTION v31
+-- HARD PROTECTION v32
 -- ============================================================
 local HardProtect = {
     Enabled = false,
@@ -143,7 +141,6 @@ end
 
 local function hookDeathAndHealth(hum)
     if not hum then return end
-    -- Died handler: restaura IMEDIATAMENTE (sem defer)
     local diedConn = hum.Died:Connect(function()
         if Config.AntiFallAll or Config.FlyEnabled or State.Teleporting then
             pcall(function()
@@ -156,7 +153,6 @@ local function hookDeathAndHealth(hum)
     end)
     table.insert(HardProtect.Connections, diedConn)
 
-    -- HealthChanged watcher: restaura na hora quando health cai
     local healthConn = hum.HealthChanged:Connect(function(health)
         if (Config.AntiFallAll or Config.FlyEnabled or State.Teleporting)
            and health < hum.MaxHealth then
@@ -246,7 +242,7 @@ local function setHardProtection(state)
 end
 
 -- ============================================================
--- ANTI FALL ULTRA + ANTI RAGDOLL
+-- ANTI FALL v32 - Freefall/Physics disabled (principal fix)
 -- ============================================================
 local function enforceFallProtection()
     if not Config.AntiFallAll then return end
@@ -273,7 +269,11 @@ local function enforceFallProtection()
         hum.RequiresNeck = false
     end)
 
+    -- PRINCIPAL FIX v32: bloquear Freefall e Physics
+    -- Isso impede o WestBound de detectar "in air too long" e matar
     pcall(function()
+        hum:SetStateEnabled(Enum.HumanoidStateType.Freefall, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.Physics, false)
         hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
         hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
         hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
@@ -287,6 +287,7 @@ local function enforceFallProtection()
         end
     end)
 
+    -- Anti Ragdoll
     if hum.PlatformStand and not State.Teleporting then
         pcall(function() hum.PlatformStand = false end)
     end
@@ -307,12 +308,8 @@ local function enforceFallProtection()
         pcall(function() root.Anchored = false end)
     end
 
-    if root and not State.Teleporting then
-        local v = root.Velocity
-        if v.Y < -50 then
-            root.Velocity = Vector3.new(v.X, -50, v.Z)
-        end
-    end
+    -- REMOVIDO v32: velocity clamp em -50 (deixava lento no ar)
+    -- A proteção agora vem do Freefall/Physics desabilitados
 end
 
 -- ============================================================
@@ -381,7 +378,7 @@ local function setAntiInput(state)
 end
 
 -- ============================================================
--- SAFE TELEPORT v31 - Anti Fall em voo longo
+-- SAFE TELEPORT v32 - tracking dinâmico + Freefall disable
 -- ============================================================
 local Teleport = {
     Active = false,
@@ -397,7 +394,7 @@ local function stopTeleport()
     end
 end
 
-local function safeTeleport(targetCFrame, speed)
+local function safeTeleport(targetCFrame, speed, trackFn)
     if not targetCFrame then return false end
     speed = speed or Config.TeleportSpeed or 350
     local char = LocalPlayer.Character
@@ -411,19 +408,21 @@ local function safeTeleport(targetCFrame, speed)
     local totalDist = (goalPos - startPos).Magnitude
     if totalDist < 1 then return true end
 
-    -- Adaptive speed: mais rápido pra distâncias longas (evita "in air too long")
+    -- Adaptive speed mais agressivo
     local effectiveSpeed = speed
     if totalDist > 200 then
-        effectiveSpeed = math.min(speed * 2, 800)
+        effectiveSpeed = math.min(speed * 2, 900)
     end
     if totalDist > 500 then
-        effectiveSpeed = math.min(speed * 3, 1200)
+        effectiveSpeed = math.min(speed * 3, 1400)
     end
     if totalDist > 1000 then
-        effectiveSpeed = math.min(speed * 4, 1500)
+        effectiveSpeed = math.min(speed * 4, 2000)
+    end
+    if totalDist > 3000 then
+        effectiveSpeed = math.min(speed * 5, 2500)
     end
 
-    -- Para teleportes anteriores
     stopTeleport()
 
     local wasAntiFall = Config.AntiFallAll
@@ -439,34 +438,67 @@ local function safeTeleport(targetCFrame, speed)
         hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
         hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
         hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.Freefall, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.Physics, false)
     end)
 
     local elapsed = 0
     local duration = math.max(totalDist / effectiveSpeed, 0.1)
     local lastHealthRestore = 0
+    local lastGoalUpdate = 0
 
     Teleport.Connection = RunService.Heartbeat:Connect(function(dt)
         pcall(function()
-            if not Teleport.Active then
-                return
-            end
+            if not Teleport.Active then return end
             if not root or not root.Parent or not hum or not hum.Parent then
                 stopTeleport()
                 return
             end
-            elapsed = elapsed + dt
-            local alpha = math.clamp(elapsed / duration, 0, 1)
-            local newPos = startPos:Lerp(goalPos, alpha)
 
+            elapsed = elapsed + dt
+
+            -- NOVO v32: atualiza goal dinamicamente se trackFn foi passado
+            if trackFn and elapsed - lastGoalUpdate > 0.05 then
+                lastGoalUpdate = elapsed
+                local newCF = trackFn()
+                if newCF then
+                    goalPos = newCF.Position
+                end
+            end
+
+            local currentDist = (goalPos - root.Position).Magnitude
+            local remaining = math.max(duration - elapsed, 0.05)
+            local adjustedSpeed = math.max(currentDist / remaining, effectiveSpeed * 0.5)
+            local step = adjustedSpeed * dt
+
+            if currentDist <= step then
+                -- Chegou
+                root.CFrame = CFrame.new(goalPos, root.CFrame.LookVector)
+                root.Velocity = Vector3.new(0, 0, 0)
+                pcall(function()
+                    hum:ChangeState(Enum.HumanoidStateType.Running)
+                end)
+                stopTeleport()
+                task.delay(10, function()
+                    if not wasAntiFall then
+                        Config.AntiFallAll = false
+                    end
+                end)
+                return
+            end
+
+            local dir = (goalPos - root.Position).Unit
+            local newPos = root.Position + dir * step
             root.CFrame = CFrame.new(newPos, root.CFrame.LookVector)
             root.Velocity = Vector3.new(0, 0, 0)
 
-            -- Reset "in air" timer: força state Running se estiver em Freefall
+            -- Força Running state para resetar "in air" timer
             pcall(function()
                 local s = hum:GetState()
                 if s == Enum.HumanoidStateType.Freefall
                    or s == Enum.HumanoidStateType.Physics
-                   or s == Enum.HumanoidStateType.Jumping then
+                   or s == Enum.HumanoidStateType.Jumping
+                   or s == Enum.HumanoidStateType.Freefall then
                     hum:ChangeState(Enum.HumanoidStateType.Running)
                 end
             end)
@@ -483,20 +515,11 @@ local function safeTeleport(targetCFrame, speed)
                     end
                 end)
             end
-
-            if alpha >= 1 then
-                stopTeleport()
-                task.delay(1, function()
-                    if not wasAntiFall then
-                        Config.AntiFallAll = false
-                    end
-                end)
-            end
         end)
     end)
 
-    -- Timeout de segurança (20s para distâncias grandes)
-    task.delay(20, function()
+    -- Timeout estendido (60s para distâncias muito grandes)
+    task.delay(60, function()
         if Teleport.Active then
             stopTeleport()
             if not wasAntiFall then
@@ -927,7 +950,12 @@ local function teleportToNearestAnimalByRarity(rarity)
 
         if closest and closest.Parent then
             local targetCFrame = closest.CFrame + Vector3.new(0, 5, 0)
-            safeTeleport(targetCFrame, Config.TeleportSpeed)
+            safeTeleport(targetCFrame, Config.TeleportSpeed, function()
+                if closest and closest.Parent then
+                    return closest.CFrame + Vector3.new(0, 5, 0)
+                end
+                return nil
+            end)
             Rayfield:Notify({
                 Title = "TP Animal",
                 Content = "Teleportando suave... Distância: "..math.floor(shortest).."m",
@@ -952,7 +980,7 @@ local function teleportToNearestAnimalByRarity(rarity)
 end
 
 -- ============================================================
--- WALKFLING + BANG
+-- WALKFLING (Bang/Unbang REMOVIDOS)
 -- ============================================================
 local function startWalkFling()
     State.WalkFlinging = false
@@ -984,40 +1012,6 @@ end
 local function stopWalkFling()
     State.WalkFlinging = false
     Config.Noclip = false
-end
-
-local function startBang(targetPlayer)
-    stopBang()
-    local char = LocalPlayer.Character
-    if not char then return end
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    if not hum then return end
-
-    local anim = Instance.new("Animation")
-    anim.AnimationId = "rbxassetid://5918726674"
-    local track = hum:LoadAnimation(anim)
-    track:Play(0.1, 1, 1)
-    track:AdjustSpeed(3)
-    State.BangAnim = anim
-    State.BangTrack = track
-
-    if targetPlayer and targetPlayer.Character then
-        State.BangLoop = RunService.Stepped:Connect(function()
-            pcall(function()
-                local otherRoot = getRoot(targetPlayer.Character)
-                local myRoot = getRoot(LocalPlayer.Character)
-                if otherRoot and myRoot then
-                    myRoot.CFrame = otherRoot.CFrame * CFrame.new(0, 0, 1.1)
-                end
-            end)
-        end)
-    end
-end
-
-local function stopBang()
-    if State.BangLoop then State.BangLoop:Disconnect() State.BangLoop = nil end
-    if State.BangTrack then State.BangTrack:Stop() State.BangTrack = nil end
-    if State.BangAnim then State.BangAnim:Destroy() State.BangAnim = nil end
 end
 
 -- ============================================================
@@ -1126,7 +1120,7 @@ Players.PlayerAdded:Connect(function(plr)
 end)
 
 -- ============================================================
--- LOOPS v31
+-- LOOPS v32
 -- ============================================================
 RunService.Stepped:Connect(function()
     pcall(function()
@@ -1179,6 +1173,7 @@ RunService.Heartbeat:Connect(function()
             if not HardProtect.HooksInstalled then installHardProtection() end
             hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
             hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+            hum:SetStateEnabled(Enum.HumanoidStateType.Freefall, false)
             if hum.Health < hum.MaxHealth then
                 hum.Health = hum.MaxHealth
             end
@@ -1189,6 +1184,16 @@ RunService.Heartbeat:Connect(function()
             else
                 root.Velocity = Vector3.new(0, 0, 0)
             end
+        end
+
+        -- NOVO v32: state watchdog - força Running se detectar Physics/Freefall
+        if Config.AntiFallAll and hum then
+            pcall(function()
+                local s = hum:GetState()
+                if s == Enum.HumanoidStateType.Physics then
+                    hum:ChangeState(Enum.HumanoidStateType.Running)
+                end
+            end)
         end
 
         enforceFallProtection()
@@ -1208,9 +1213,9 @@ end)
 -- INTERFACE
 -- ============================================================
 local Window = Rayfield:CreateWindow({
-    Name = "Westbound BEST HUNTER v31",
+    Name = "Westbound BEST HUNTER v32",
     LoadingTitle = "Carregando...",
-    LoadingSubtitle = "Safe Teleport v31 | Goto Específico | AntiFall TUDO",
+    LoadingSubtitle = "AntiFall v32 | Safe Teleport v32 | SEM Bang | SEM Spectate",
     Theme = "Default",
     ToggleUIKeybind = Enum.KeyCode.RightControl,
     ConfigurationSaving = { Enabled = false },
@@ -1275,7 +1280,20 @@ local PlayerTab = Window:CreateTab("Player", nil)
 PlayerTab:CreateSection("Movimento")
 PlayerTab:CreateToggle({ Name = "Speed Hack", CurrentValue = false, Callback = function(v) Config.SpeedEnabled = v end })
 PlayerTab:CreateSlider({ Name = "Velocidade", Range = {16, 60}, Increment = 1, CurrentValue = 60, Callback = function(v) Config.SpeedValue = v end })
-PlayerTab:CreateToggle({ Name = "Jump Power", CurrentValue = false, Callback = function(v) Config.JumpEnabled = v end })
+PlayerTab:CreateToggle({
+    Name = "Jump Power",
+    CurrentValue = false,
+    Callback = function(v)
+        Config.JumpEnabled = v
+        if v then
+            Rayfield:Notify({
+                Title = "Jump Power",
+                Content = "Dica: ative o Anti Fall para não morrer em pulos altos!",
+                Duration = 4
+            })
+        end
+    end
+})
 PlayerTab:CreateSlider({ Name = "Altura do Pulo", Range = {50, 500}, Increment = 10, CurrentValue = 120, Callback = function(v) Config.JumpValue = v end })
 
 PlayerTab:CreateToggle({
@@ -1302,7 +1320,7 @@ PlayerTab:CreateSlider({ Name = "Velocidade do Voo", Range = {20, 300}, Incremen
 PlayerTab:CreateToggle({ Name = "Noclip", CurrentValue = false, Callback = function(v) Config.Noclip = v end })
 
 PlayerTab:CreateToggle({
-    Name = "🛡 Anti Fall (TUDO: Fall + Ragdoll + Hooks + Died + HealthChanged)",
+    Name = "🛡 Anti Fall (TUDO: Fall + Ragdoll + Hooks + Died + Freefall Block)",
     CurrentValue = false,
     Callback = function(v)
         Config.AntiFallAll = v
@@ -1316,6 +1334,8 @@ PlayerTab:CreateToggle({
                     hum.Health = 1e9
                     hum.BreakJointsOnDeath = false
                     hum.RequiresNeck = false
+                    hum:SetStateEnabled(Enum.HumanoidStateType.Freefall, false)
+                    hum:SetStateEnabled(Enum.HumanoidStateType.Physics, false)
                     hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
                     hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
                     hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
@@ -1323,8 +1343,8 @@ PlayerTab:CreateToggle({
                 end
             end
             Rayfield:Notify({
-                Title = "Anti Fall (TUDO)",
-                Content = "Fall + Ragdoll + Hooks + Died + HealthChanged ATIVADOS",
+                Title = "Anti Fall v32",
+                Content = "Freefall + Physics desabilitados! Não morre mais por tempo no ar.",
                 Duration = 5
             })
         end
@@ -1441,7 +1461,7 @@ ClientTab:CreateButton({
 
 -- ABA COMANDOS
 local CmdTab = Window:CreateTab("Comandos IY", nil)
-CmdTab:CreateSection("Fling / Bang")
+CmdTab:CreateSection("Fling")
 CmdTab:CreateToggle({
     Name = "WalkFling (Infinite Yield)",
     CurrentValue = false,
@@ -1449,25 +1469,7 @@ CmdTab:CreateToggle({
         if v then startWalkFling() else stopWalkFling() end
     end
 })
-CmdTab:CreateButton({
-    Name = "Bang (no jogador mais próximo)",
-    Callback = function()
-        local closest, dist = nil, 50
-        local myRoot = getRoot(LocalPlayer.Character)
-        if not myRoot then return end
-        for _, p in ipairs(Players:GetPlayers()) do
-            if p ~= LocalPlayer and p.Character then
-                local r = getRoot(p.Character)
-                if r then
-                    local d = (myRoot.Position - r.Position).Magnitude
-                    if d < dist then closest = p; dist = d end
-                end
-            end
-        end
-        if closest then startBang(closest) end
-    end
-})
-CmdTab:CreateButton({ Name = "Unbang", Callback = function() stopBang() end })
+-- REMOVIDO v32: Bang e Unbang
 
 CmdTab:CreateSection("Utilidades")
 CmdTab:CreateButton({
@@ -1497,44 +1499,46 @@ CmdTab:CreateButton({
 
 CmdTab:CreateSection("Teleport / Player")
 
--- NOVO: Goto no mais próximo
+-- Goto no mais próximo
 CmdTab:CreateButton({
-    Name = "Goto (jogador mais próximo - teleporte suave)",
+    Name = "Goto (jogador mais próximo - qualquer distância)",
     Callback = function()
         local char = LocalPlayer.Character
         if not char then return end
         local myRoot = char:FindFirstChild("HumanoidRootPart")
         if not myRoot then return end
 
-        local closestRoot, dist = nil, math.huge
+        local closestPlayer, closestRoot, dist = nil, nil, math.huge
         for _, p in ipairs(Players:GetPlayers()) do
             if p ~= LocalPlayer and p.Character then
                 local r = p.Character:FindFirstChild("HumanoidRootPart")
                 if r then
                     local d = (myRoot.Position - r.Position).Magnitude
-                    if d < dist then closestRoot = r; dist = d end
+                    if d < dist then closestPlayer = p; closestRoot = r; dist = d end
                 end
             end
         end
 
         if closestRoot then
-            safeTeleport(closestRoot.CFrame + Vector3.new(0, 3, 0), Config.TeleportSpeed)
+            safeTeleport(closestRoot.CFrame + Vector3.new(0, 3, 0), Config.TeleportSpeed, function()
+                if closestPlayer and closestPlayer.Character then
+                    local rr = closestPlayer.Character:FindFirstChild("HumanoidRootPart")
+                    if rr then return rr.CFrame + Vector3.new(0, 3, 0) end
+                end
+                return nil
+            end)
             Rayfield:Notify({
                 Title = "Goto",
                 Content = "Teleportando suave... ("..math.floor(dist).."m)",
                 Duration = 3
             })
         else
-            Rayfield:Notify({
-                Title = "Goto",
-                Content = "Nenhum jogador próximo.",
-                Duration = 3
-            })
+            Rayfield:Notify({Title = "Goto", Content = "Nenhum jogador próximo.", Duration = 3})
         end
     end
 })
 
--- NOVO: Goto em jogador específico (dropdown + botão)
+-- Goto em jogador específico
 local function getOtherPlayerList()
     local list = {"Nenhum"}
     for _, p in ipairs(Players:GetPlayers()) do
@@ -1558,7 +1562,6 @@ local gotoTargetDropdown = CmdTab:CreateDropdown({
     end
 })
 
--- Refresh do dropdown quando players entram/saem
 Players.PlayerAdded:Connect(function()
     task.wait(0.3)
     pcall(function()
@@ -1568,13 +1571,16 @@ Players.PlayerAdded:Connect(function()
     end)
 end)
 
-Players.PlayerRemoving:Connect(function()
+Players.PlayerRemoving:Connect(function(leaving)
     task.wait(0.3)
     pcall(function()
         if gotoTargetDropdown and gotoTargetDropdown.Refresh then
             gotoTargetDropdown:Refresh(getOtherPlayerList())
         end
     end)
+    if Config.GotoTarget == leaving.Name then
+        Config.GotoTarget = nil
+    end
 end)
 
 CmdTab:CreateButton({
@@ -1590,7 +1596,7 @@ CmdTab:CreateButton({
 })
 
 CmdTab:CreateButton({
-    Name = "▶ Goto no jogador selecionado (suave)",
+    Name = "▶ Goto no jogador selecionado (qualquer distância)",
     Callback = function()
         local targetName = Config.GotoTarget
         if not targetName then
@@ -1601,7 +1607,13 @@ CmdTab:CreateButton({
         if plr and plr.Character then
             local r = plr.Character:FindFirstChild("HumanoidRootPart")
             if r then
-                safeTeleport(r.CFrame + Vector3.new(0, 3, 0), Config.TeleportSpeed)
+                safeTeleport(r.CFrame + Vector3.new(0, 3, 0), Config.TeleportSpeed, function()
+                    if plr and plr.Character then
+                        local rr = plr.Character:FindFirstChild("HumanoidRootPart")
+                        if rr then return rr.CFrame + Vector3.new(0, 3, 0) end
+                    end
+                    return nil
+                end)
                 Rayfield:Notify({Title = "Goto", Content = "Teleportando para: "..targetName, Duration = 3})
             else
                 Rayfield:Notify({Title = "Goto", Content = "Alvo sem HumanoidRootPart!", Duration = 3})
@@ -1682,7 +1694,7 @@ ExploitTab:CreateToggle({
         if v then
             Rayfield:Notify({
                 Title = "Anti Input",
-                Content = "Bloqueia teleportes do jogo/anti-cheat. Speed > 100 não te puxa mais.",
+                Content = "Bloqueia teleportes do jogo/anti-cheat.",
                 Duration = 5
             })
         end
@@ -1712,7 +1724,7 @@ pcall(function()
 end)
 
 Rayfield:Notify({
-    Title = "BEST HUNTER v31",
-    Content = "Safe Teleport v31 • Goto Específico • Goto Próximo • AntiFall TUDO • SEM Spectate",
+    Title = "BEST HUNTER v32",
+    Content = "AntiFall v32 (Freefall Block) • Safe Teleport v32 (dynamic tracking) • SEM Bang",
     Duration = 7,
 })
