@@ -1,8 +1,10 @@
 -- ============================================================
--- WESTBOUND TITAN HUB v35 | BEST HUNTER EDITION
--- + Anti Fall v31 (velocity clamp) | Best Best ANTI KICK | Anti Input
--- + Safe Teleport v35 (HardProtect enabled + CharacterAdded recovery)
--- + TP Animal (GetDescendants fallback) | SEM Bang | SEM Spectate
+-- WESTBOUND TITAN HUB v36 | BEST HUNTER EDITION
+-- + Aimbot v36 (re-avalia cada frame + hysteresis + 3 modos de busca)
+-- + Team Detection v2 (6 métodos, PT+EN)
+-- + Safe Teleport v35 (HardProtect enabled + recovery)
+-- + TP Animal v35 (GetDescendants) | AntiFall v31 (velocity clamp)
+-- + Best Best ANTI KICK | Anti Input | SEM Bang | SEM Spectate
 -- Tecla do Menu: CTRL DIREITO
 -- ============================================================
 
@@ -31,6 +33,8 @@ local Config = {
     TeamCheck = true,
     AimTeamFilter = "All",
     AimbotSpecificAnimal = "All",
+    AimbotPriority = "Closest",   -- "Closest" | "Players" | "Animals"
+    AimbotSearchMode = "Front",   -- "FOV" | "Front" | "360"
 
     ESPPlayers = false,
     ESPAnimals = false,
@@ -101,18 +105,77 @@ local function getRoot(model)
     return model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
 end
 
-local function isTeamMate(plr)
-    if not Config.TeamCheck then return false end
-    if not LocalPlayer.Team or not plr.Team then return false end
-    return LocalPlayer.Team == plr.Team
+-- ============================================================
+-- TEAM DETECTION v2 (6 métodos, PT+EN)
+-- ============================================================
+local function getRawTeamName(plr)
+    if not plr then return nil end
+    if plr.Team then return plr.Team.Name end
+    for _, key in ipairs({"Team", "team", "Side", "side", "TeamName", "teamName", "Faction", "faction"}) do
+        local v = plr:GetAttribute(key)
+        if v then return tostring(v) end
+    end
+    local char = plr.Character
+    if char then
+        for _, key in ipairs({"Team", "team", "Side", "side", "TeamName", "teamName", "Faction", "faction"}) do
+            local v = char:GetAttribute(key)
+            if v then return tostring(v) end
+        end
+        for _, name in ipairs({"Team", "TeamName", "Side", "Faction"}) do
+            local obj = char:FindFirstChild(name, true)
+            if obj and obj:IsA("ValueBase") then return tostring(obj.Value) end
+        end
+    end
+    for _, name in ipairs({"Team", "TeamName", "Side", "Faction"}) do
+        local obj = plr:FindFirstChild(name, true)
+        if obj and obj:IsA("ValueBase") then return tostring(obj.Value) end
+    end
+    if char then
+        local parent = char.Parent
+        if parent and parent ~= Workspace then
+            local pn = parent.Name:lower()
+            if pn:find("cowboy") or pn:find("outlaw") then
+                return parent.Name
+            end
+        end
+    end
+    return nil
 end
 
 local function getTeamType(plr)
-    if not plr.Team then return "Neutral" end
-    local t = plr.Team.Name:lower()
-    if t:find("cowboy") then return "Cowboy" end
-    if t:find("outlaw") then return "Outlaw" end
+    local name = getRawTeamName(plr)
+    if not name then return "Neutral" end
+    local n = name:lower()
+    if n:find("cowboy") or n:find("cowboys") or n:find("xerife") or n:find("sheriff") or n:find("law") then
+        return "Cowboy"
+    end
+    if n:find("outlaw") or n:find("outlaws") or n:find("bandido") or n:find("criminal") or n:find("gang") then
+        return "Outlaw"
+    end
     return "Neutral"
+end
+
+local function isTeamMate(plr)
+    if not Config.TeamCheck then return false end
+    local myTeam = getTeamType(LocalPlayer)
+    local theirTeam = getTeamType(plr)
+    if myTeam == "Neutral" or theirTeam == "Neutral" then return false end
+    return myTeam == theirTeam
+end
+
+-- ============================================================
+-- ANIMAL NAME DETECTION (compartilhado entre Aimbot / TP / ESP)
+-- ============================================================
+local function isAnimalName(name)
+    if not name then return false end
+    local n = name:lower()
+    if n:find("wolf") or n:find("lobo") or n:find("coyote") or n:find("coiote") then return true end
+    if n:find("bison") or n:find("bisão") or n:find("bear") or n:find("urso") then return true end
+    if n:find("deer") or n:find("cervo") or n:find("fox") or n:find("raposa") then return true end
+    if n:find("moose") or n:find("alce") or n:find("boar") or n:find("javali") then return true end
+    if n:find("rabbit") or n:find("coelho") then return true end
+    if n:find("legendary") or n:find("lendario") or n:find("rare") or n:find("raro") then return true end
+    return false
 end
 
 -- ============================================================
@@ -206,7 +269,6 @@ local function installHardProtection()
         if mt and not HardProtect.OldNewIndex then
             setreadonly(mt, false)
             HardProtect.OldNewIndex = mt.__newindex
-            -- v35 FIX: bloqueia quando HardProtect.Enabled OU AntiFallAll OU Teleporting
             mt.__newindex = newcclosure(function(self, key, value)
                 if (HardProtect.Enabled or Config.AntiFallAll or State.Teleporting)
                    and key == "Health"
@@ -373,7 +435,7 @@ local function setAntiInput(state)
 end
 
 -- ============================================================
--- SAFE TELEPORT v35 (FIX: HardProtect enabled + recovery)
+-- SAFE TELEPORT v35
 -- ============================================================
 local Teleport = {
     Active = false,
@@ -416,12 +478,10 @@ local function safeTeleport(targetCFrame, speed, trackFn)
     State.Teleporting = true
     Teleport.Active = true
 
-    -- v35 FIX CRÍTICO: Habilita HardProtect (não só instala)
     if not HardProtect.Enabled then
         setHardProtection(true)
     end
 
-    -- v35 FIX: Registra última posição de teleporte para recovery
     State.LastTeleportPos = goalPos
     State.LastTeleportTime = tick()
 
@@ -465,7 +525,6 @@ local function safeTeleport(targetCFrame, speed, trackFn)
                 root.Velocity = Vector3.new(0, 0, 0)
                 pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
                 stopTeleport()
-                -- v35: proteção estendida para 30s
                 task.delay(30, function()
                     if not wasAntiFall then
                         Config.AntiFallAll = false
@@ -511,8 +570,7 @@ local function safeTeleport(targetCFrame, speed, trackFn)
 end
 
 -- ============================================================
--- v35: CHARACTER ADDED RECOVERY
--- Detecta respawn e teleporta de volta se foi anti-cheat
+-- CHARACTER ADDED RECOVERY
 -- ============================================================
 LocalPlayer.CharacterAdded:Connect(function(newChar)
     if (tick() - State.RespawnResetTime) > 60 then
@@ -526,7 +584,7 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
         if State.RespawnRecoveryCount > 3 then
             Rayfield:Notify({
                 Title = "⚠ Anti-Cheat",
-                Content = "Anti-cheat muito agressivo (3 mortes). Desistindo do recovery.",
+                Content = "Anti-cheat agressivo (3 mortes). Desistindo do recovery.",
                 Duration = 5
             })
             State.LastTeleportPos = nil
@@ -540,7 +598,6 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
             pcall(function()
                 root.CFrame = CFrame.new(State.LastTeleportPos)
             end)
-            -- Reativa HardProtect no novo char
             task.wait(0.3)
             setHardProtection(true)
             Rayfield:Notify({
@@ -551,7 +608,6 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
         end
     end
 
-    -- Reinstala hooks no respawn
     task.wait(0.5)
     HardProtect.HooksInstalled = false
     HardProtect.OldTakeDamage = nil
@@ -658,16 +714,25 @@ local function setBestBestAntiKick(state)
 end
 
 -- ============================================================
--- AIMBOT
+-- AIMBOT v36 (re-avalia cada frame + hysteresis + search modes)
 -- ============================================================
-local function getClosestTarget(isAnimalTarget)
+local AimbotState = {
+    Target = nil,
+    TargetRoot = nil,
+    LastSwitchTime = 0,
+    HysteresisFactor = 0.75,
+    SwitchCooldown = 0.1,
+}
+
+local function getValidTargets(isAnimalTarget)
     Camera = Workspace.CurrentCamera
     local myRoot = getRoot(LocalPlayer.Character)
-    if not myRoot or not Camera then return nil end
+    if not myRoot or not Camera then return {} end
 
-    local bestTarget = nil
-    local shortestDist = Config.MaxDistance
     local center = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+    local myTeamType = getTeamType(LocalPlayer)
+    local candidates = {}
+    local searchMode = Config.AimbotSearchMode or "Front"
 
     local function evaluate(model, isPlayer, plr)
         if not isAlive(model) then return end
@@ -680,75 +745,149 @@ local function getClosestTarget(isAnimalTarget)
 
         if isPlayer and plr then
             local teamType = getTeamType(plr)
-            if Config.AimTeamFilter == "Cowboys" and teamType ~= "Cowboy" then return end
-            if Config.AimTeamFilter == "Outlaws" and teamType ~= "Outlaw" then return end
-            if Config.AimTeamFilter == "Enemies" and isTeamMate(plr) then return end
-            if Config.TeamCheck and isTeamMate(plr) and Config.AimTeamFilter == "All" then return end
+            local filter = Config.AimTeamFilter
+            if filter == "Cowboys" and teamType ~= "Cowboy" then return end
+            if filter == "Outlaws" and teamType ~= "Outlaw" then return end
+            if filter == "Enemies" and myTeamType ~= "Neutral" and teamType == myTeamType then return end
+            if filter == "All" and Config.TeamCheck and myTeamType ~= "Neutral" and teamType == myTeamType then return end
         end
 
         local worldDist = (myRoot.Position - root.Position).Magnitude
-        if worldDist < shortestDist then
-            local sp, onScreen = Camera:WorldToViewportPoint(root.Position)
-            if onScreen then
-                local screenDist = (Vector2.new(sp.X, sp.Y) - center).Magnitude
-                if screenDist <= Config.FOV then
-                    bestTarget = model
-                    shortestDist = worldDist
-                end
-            end
+        if worldDist > Config.MaxDistance then return end
+
+        local sp, onScreen = Camera:WorldToViewportPoint(root.Position)
+        local inFront = sp.Z > 0
+
+        if searchMode == "Front" then
+            if not inFront then return end
+        elseif searchMode == "FOV" then
+            if not onScreen then return end
+            local screenDist = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+            if screenDist > Config.FOV then return end
         end
+        -- "360" aceita qualquer direção
+
+        table.insert(candidates, {
+            model = model,
+            root = root,
+            worldDist = worldDist,
+        })
     end
 
     if isAnimalTarget then
         local animals = Workspace:FindFirstChild("Animals")
         if animals then
-            for _, a in ipairs(animals:GetChildren()) do evaluate(a, false) end
+            for _, a in ipairs(animals:GetDescendants()) do
+                if a:IsA("Model") then pcall(evaluate, a, false) end
+            end
         end
         for _, obj in ipairs(Workspace:GetChildren()) do
-            if obj:IsA("Model") then
-                local n = obj.Name
-                if string.find(n, "Wolf") or string.find(n, "Bear") or string.find(n, "Deer") or string.find(n, "Bison") or string.find(n, "Legendary") or string.find(n, "Rare") or string.find(n, "Coyote") or string.find(n, "Fox") or string.find(n, "Moose") or string.find(n, "Boar") then
-                    evaluate(obj, false)
+            if obj:IsA("Model") and obj ~= LocalPlayer.Character then
+                if Players:GetPlayerFromCharacter(obj) == nil and isAnimalName(obj.Name) then
+                    pcall(evaluate, obj, false)
                 end
             end
         end
     else
         for _, p in ipairs(Players:GetPlayers()) do
             if p ~= LocalPlayer then
-                evaluate(p.Character, true, p)
+                pcall(evaluate, p.Character, true, p)
             end
         end
     end
-    return bestTarget
+
+    return candidates
 end
 
 local function updateAimbot()
     if not Config.AimbotPlayers and not Config.AimbotAnimals then
         State.LockedTarget = nil
+        AimbotState.Target = nil
+        AimbotState.TargetRoot = nil
         return
     end
     local isAiming = (Config.AimMode == "Auto-Lock") or (Config.AimMode == "Hold" and State.AimHeld)
     if not isAiming then
         State.LockedTarget = nil
+        AimbotState.Target = nil
+        AimbotState.TargetRoot = nil
         return
     end
 
-    if State.LockedTarget and not isAlive(State.LockedTarget) then
-        State.LockedTarget = nil
+    local candidates = {}
+    if Config.AimbotAnimals then
+        for _, c in ipairs(getValidTargets(true)) do
+            c.isAnimal = true
+            table.insert(candidates, c)
+        end
     end
-
-    if not State.LockedTarget then
-        if Config.AimbotAnimals then
-            State.LockedTarget = getClosestTarget(true)
-        elseif Config.AimbotPlayers then
-            State.LockedTarget = getClosestTarget(false)
+    if Config.AimbotPlayers then
+        for _, c in ipairs(getValidTargets(false)) do
+            c.isAnimal = false
+            table.insert(candidates, c)
         end
     end
 
+    if #candidates == 0 then
+        State.LockedTarget = nil
+        AimbotState.Target = nil
+        AimbotState.TargetRoot = nil
+        return
+    end
+
+    local priority = Config.AimbotPriority or "Closest"
+    if priority == "Animals" then
+        table.sort(candidates, function(a, b)
+            if a.isAnimal ~= b.isAnimal then return a.isAnimal end
+            return a.worldDist < b.worldDist
+        end)
+    elseif priority == "Players" then
+        table.sort(candidates, function(a, b)
+            if a.isAnimal ~= b.isAnimal then return not a.isAnimal end
+            return a.worldDist < b.worldDist
+        end)
+    else
+        table.sort(candidates, function(a, b)
+            return a.worldDist < b.worldDist
+        end)
+    end
+
+    local best = candidates[1]
+    local now = tick()
+
     if State.LockedTarget then
-        local targetPart = State.LockedTarget:FindFirstChild(Config.TargetPart) or getRoot(State.LockedTarget)
-        if targetPart and Camera then
-            Camera.CFrame = Camera.CFrame:Lerp(CFrame.new(Camera.CFrame.Position, targetPart.Position), Config.Smoothness)
+        for _, c in ipairs(candidates) do
+            if c.model == State.LockedTarget then
+                if c == best then break end
+                local shouldSwitch = false
+                if c.isAnimal ~= best.isAnimal and priority ~= "Closest" then
+                    shouldSwitch = true
+                elseif best.worldDist < c.worldDist * AimbotState.HysteresisFactor
+                       and (now - AimbotState.LastSwitchTime) > AimbotState.SwitchCooldown then
+                    shouldSwitch = true
+                end
+                if not shouldSwitch then
+                    best = c
+                end
+                break
+            end
+        end
+    end
+
+    if State.LockedTarget ~= best.model then
+        AimbotState.LastSwitchTime = now
+    end
+    State.LockedTarget = best.model
+    AimbotState.Target = best.model
+    AimbotState.TargetRoot = best.root
+
+    local targetPart = best.model:FindFirstChild(Config.TargetPart) or best.root
+    if targetPart and Camera then
+        local desiredCFrame = CFrame.new(Camera.CFrame.Position, targetPart.Position)
+        if Config.Smoothness >= 0.99 then
+            Camera.CFrame = desiredCFrame
+        else
+            Camera.CFrame = Camera.CFrame:Lerp(desiredCFrame, Config.Smoothness)
         end
     end
 end
@@ -935,7 +1074,7 @@ local function updateESP()
 end
 
 -- ============================================================
--- TP PARA ANIMAL v35 (FIX: GetDescendants + mais padrões)
+-- TP PARA ANIMAL v35
 -- ============================================================
 local function getAnimalRarity(name)
     name = name:lower()
@@ -944,28 +1083,17 @@ local function getAnimalRarity(name)
     else return "Comum" end
 end
 
-local function isAnimalName(name)
-    local n = name:lower()
-    if n:find("wolf") or n:find("lobo") or n:find("coyote") or n:find("coiote") then return true end
-    if n:find("bison") or n:find("bisão") or n:find("bear") or n:find("urso") then return true end
-    if n:find("deer") or n:find("cervo") or n:find("fox") or n:find("raposa") then return true end
-    if n:find("moose") or n:find("alce") or n:find("boar") or n:find("javali") then return true end
-    if n:find("rabbit") or n:find("coelho") then return true end
-    if n:find("legendary") or n:find("lendario") or n:find("rare") or n:find("raro") then return true end
-    return false
-end
-
 local function teleportToNearestAnimalByRarity(rarity)
     local ok, err = pcall(function()
         local char = LocalPlayer.Character
-        if not char then 
+        if not char then
             Rayfield:Notify({Title = "TP Animal", Content = "Personagem não encontrado!", Duration = 3})
-            return 
+            return
         end
         local myRoot = char:FindFirstChild("HumanoidRootPart")
-        if not myRoot then 
+        if not myRoot then
             Rayfield:Notify({Title = "TP Animal", Content = "Root não encontrado!", Duration = 3})
-            return 
+            return
         end
 
         local closest, shortest = nil, math.huge
@@ -984,13 +1112,12 @@ local function teleportToNearestAnimalByRarity(rarity)
             if rarity ~= "All" and getAnimalRarity(model.Name) ~= rarity then return end
 
             local dist = (myRoot.Position - root.Position).Magnitude
-            if dist < shortest then 
+            if dist < shortest then
                 shortest = dist
                 closest = root
             end
         end
 
-        -- MÉTODO 1: Pasta Animals (recursivo)
         local animalsFolder = Workspace:FindFirstChild("Animals")
         if animalsFolder then
             for _, a in ipairs(animalsFolder:GetDescendants()) do
@@ -998,14 +1125,12 @@ local function teleportToNearestAnimalByRarity(rarity)
             end
         end
 
-        -- MÉTODO 2: Filhos diretos de Workspace
         for _, obj in ipairs(Workspace:GetChildren()) do
             if obj:IsA("Model") and obj ~= LocalPlayer.Character then
                 pcall(checkAnimal, obj)
             end
         end
 
-        -- MÉTODO 3 (FALLBACK): GetDescendants de Workspace se ainda não achou
         if not closest then
             for _, obj in ipairs(Workspace:GetDescendants()) do
                 if obj:IsA("Model") and obj ~= LocalPlayer.Character then
@@ -1032,12 +1157,12 @@ local function teleportToNearestAnimalByRarity(rarity)
             })
         end
     end)
-    if not ok then 
+    if not ok then
         Rayfield:Notify({
-            Title = "TP Animal ERRO", 
-            Content = tostring(err):sub(1, 100), 
+            Title = "TP Animal ERRO",
+            Content = tostring(err):sub(1, 100),
             Duration = 6
-        }) 
+        })
     end
 end
 
@@ -1159,7 +1284,7 @@ Players.PlayerAdded:Connect(function(plr)
 end)
 
 -- ============================================================
--- LOOPS v35
+-- LOOPS v36
 -- ============================================================
 RunService.Stepped:Connect(function()
     pcall(function() enforceFallProtection() end)
@@ -1172,7 +1297,7 @@ RunService.RenderStepped:Connect(function()
         if State.FOVCircle and Camera then
             State.FOVCircle.Position = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
             State.FOVCircle.Radius = Config.FOV
-            State.FOVCircle.Visible = Config.AimbotPlayers or Config.AimbotAnimals
+            State.FOVCircle.Visible = (Config.AimbotPlayers or Config.AimbotAnimals) and Config.AimbotSearchMode == "FOV"
         end
         updateAimbot()
         updateESP()
@@ -1226,9 +1351,9 @@ end)
 -- INTERFACE
 -- ============================================================
 local Window = Rayfield:CreateWindow({
-    Name = "Westbound BEST HUNTER v35",
+    Name = "Westbound BEST HUNTER v36",
     LoadingTitle = "Carregando...",
-    LoadingSubtitle = "Safe Teleport v35 (recovery) | TP Animal fix | AntiFall v31",
+    LoadingSubtitle = "Aimbot v36 (hysteresis + 3 modos) | Team Detection v2",
     Theme = "Default",
     ToggleUIKeybind = Enum.KeyCode.RightControl,
     ConfigurationSaving = { Enabled = false },
@@ -1240,11 +1365,53 @@ local CombatTab = Window:CreateTab("Combat", nil)
 CombatTab:CreateSection("Aimbot")
 CombatTab:CreateToggle({ Name = "Aimbot Jogadores", CurrentValue = false, Callback = function(v) Config.AimbotPlayers = v end })
 CombatTab:CreateToggle({ Name = "Aimbot Animais", CurrentValue = false, Callback = function(v) Config.AimbotAnimals = v end })
-CombatTab:CreateDropdown({ Name = "Filtro de Time (Aimbot)", Options = {"All", "Cowboys", "Outlaws", "Enemies"}, CurrentOption = "All", Callback = function(v) Config.AimTeamFilter = v end })
-CombatTab:CreateDropdown({ Name = "Filtro Aimbot Animal", Options = {"All", "Legendary", "Rare", "Wolf", "Coyote", "Bison", "Bear", "GrizzlyBear", "BlackBear", "Deer", "Fox", "Moose", "Boar", "Rabbit"}, CurrentOption = "All", Callback = function(v) Config.AimbotSpecificAnimal = v end })
+
+CombatTab:CreateDropdown({
+    Name = "Filtro de Time (Aimbot)",
+    Options = {"All", "Cowboys", "Outlaws", "Enemies"},
+    CurrentOption = "All",
+    Callback = function(v) Config.AimTeamFilter = v end
+})
+
+CombatTab:CreateDropdown({
+    Name = "Filtro Aimbot Animal",
+    Options = {"All", "Legendary", "Rare", "Wolf", "Coyote", "Bison", "Bear", "GrizzlyBear", "BlackBear", "Deer", "Fox", "Moose", "Boar", "Rabbit"},
+    CurrentOption = "All",
+    Callback = function(v) Config.AimbotSpecificAnimal = v end
+})
+
 CombatTab:CreateDropdown({ Name = "Modo de Mira", Options = {"Auto-Lock", "Hold"}, CurrentOption = "Auto-Lock", Callback = function(v) Config.AimMode = v end })
 CombatTab:CreateSlider({ Name = "FOV", Range = {20, 800}, Increment = 10, CurrentValue = 350, Callback = function(v) Config.FOV = v end })
 CombatTab:CreateSlider({ Name = "Suavização", Range = {0.05, 1}, Increment = 0.01, CurrentValue = 1, Callback = function(v) Config.Smoothness = v end })
+CombatTab:CreateSlider({ Name = "Distância Max. Aimbot", Range = {100, 2000}, Increment = 50, CurrentValue = 500, Callback = function(v) Config.MaxDistance = v end })
+
+CombatTab:CreateDropdown({
+    Name = "Prioridade (quando ambos ligados)",
+    Options = {"Closest", "Players", "Animals"},
+    CurrentOption = "Closest",
+    Callback = function(v) Config.AimbotPriority = v end
+})
+
+CombatTab:CreateDropdown({
+    Name = "Modo de Busca",
+    Options = {"FOV", "Front", "360"},
+    CurrentOption = "Front",
+    Callback = function(v) Config.AimbotSearchMode = v end
+})
+
+CombatTab:CreateButton({
+    Name = "🔍 Debug: Ver Times Detectados",
+    Callback = function()
+        print("===== TEAM DEBUG =====")
+        print("LocalPlayer:", LocalPlayer.Name, "-> raw:", tostring(getRawTeamName(LocalPlayer)), "type:", getTeamType(LocalPlayer))
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer then
+                print(p.Name, "-> raw:", tostring(getRawTeamName(p)), "type:", getTeamType(p))
+            end
+        end
+        Rayfield:Notify({Title = "Debug Times", Content = "Abra o F9 pra ver o resultado no console!", Duration = 5})
+    end
+})
 
 -- ABA ESP
 local VisualTab = Window:CreateTab("ESP (Radar)", nil)
@@ -1528,7 +1695,7 @@ pcall(function()
 end)
 
 Rayfield:Notify({
-    Title = "BEST HUNTER v35",
-    Content = "Safe Teleport v35 (HardProtect enabled + recovery) • TP Animal fix (GetDescendants)",
+    Title = "BEST HUNTER v36",
+    Content = "Aimbot v36 • Team Detection v2 • Safe Teleport v35 • TP Animal fix",
     Duration = 7,
 })
