@@ -1,8 +1,10 @@
 -- ============================================================
 -- CHOCO HUB | Westbound
 -- Key System: Rayfield nativo
--- + Fly aprimorado (BodyVelocity/BodyGyro) + Anti Input Agressivo
--- + Bypass do Erro 267 (Anti-Kick)
+-- + Fly Agressivo (imortal no Fly)
+-- + FIX Respawn (não volta mais para o local da morte)
+-- + Anti Input Muralha
+-- + Anti-Kick + Bypass 267
 -- Tecla do Menu: CTRL DIREITO
 -- ============================================================
 
@@ -80,21 +82,19 @@ local State = {
     FullbrightConnection = nil,
     XrayPlayerHighlights = {},
     Teleporting = false,
-    LastTeleportPos = nil,
-    LastTeleportTime = 0,
-    RespawnRecoveryCount = 0,
-    RespawnResetTime = 0,
+    LastSafePosition = nil,
+    SpawnGraceUntil = 0,
     ManualReset = false,
     HorseMounted = false,
     FallbackMounted = false,
-    LastSafePosition = nil, -- Para o lock de posição do Anti Input
-    AntiInputLockEnabled = false, -- Ativado quando AntiInput está on
     FlyBodyVelocity = nil,
     FlyBodyGyro = nil,
+    FlyConnection = nil,
+    OriginalFallenDestroyHeight = Workspace.FallenPartsDestroyHeight,
 }
 
 -- ============================================================
--- FUNÇÕES BÁSICAS
+-- FUNCOES BASICAS
 -- ============================================================
 local function isAlive(model)
     if not model or not model.Parent then return false end
@@ -350,7 +350,7 @@ local function spawnHorseNearPlayer()
 end
 
 -- ============================================================
--- MOUNT VIA SISTEMA DO JOGO (Prompt / Remote / Fallback)
+-- MOUNT
 -- ============================================================
 local function tryProximityPromptMount(horse, hum, seat)
     local prompts = {}
@@ -461,250 +461,51 @@ local function mountMyHorse()
     return false, "Nenhum cavalo encontrado"
 end
 
--- ============================================================
--- FLY (Infinite Yield Style) + Anti-267 + Anti-Input Agressivo
--- ============================================================
-local FlyConnection = nil
-local FlyActive = false
-local FlySpeedValue = 80
-local FlyKeys = {W=false, A=false, S=false, D=false, Space=false, Shift=false}
-
-local function stopFly()
-    if FlyConnection then FlyConnection:Disconnect(); FlyConnection = nil end
-    if State.FlyBodyVelocity then pcall(function() State.FlyBodyVelocity:Destroy() end); State.FlyBodyVelocity = nil end
-    if State.FlyBodyGyro then pcall(function() State.FlyBodyGyro:Destroy() end); State.FlyBodyGyro = nil end
-    FlyActive = false
-end
-
-local function startFly()
-    stopFly()
-    local char = LocalPlayer.Character
-    if not char then return end
-    local root = char:FindFirstChild("HumanoidRootPart")
-    if not root then return end
-
-    local bv = Instance.new("BodyVelocity")
-    bv.Name = "FlyBodyVelocity"
-    bv.Parent = root
-    bv.MaxForce = Vector3.new(1e5, 1e5, 1e5)
-    bv.Velocity = Vector3.zero
-
-    local bg = Instance.new("BodyGyro")
-    bg.Name = "FlyBodyGyro"
-    bg.Parent = root
-    bg.MaxTorque = Vector3.new(1e5, 1e5, 1e5)
-    bg.P = 10000
-    bg.D = 500
-    bg.CFrame = root.CFrame
-
-    State.FlyBodyVelocity = bv
-    State.FlyBodyGyro = bg
-    FlyActive = true
-
-    FlyConnection = RunService.RenderStepped:Connect(function()
-        if not FlyActive then return end
-        local char = LocalPlayer.Character
-        if not char then stopFly(); return end
-        local root = char:FindFirstChild("HumanoidRootPart")
-        if not root or not root.Parent then stopFly(); return end
-
-        local cam = Workspace.CurrentCamera
-        if not cam then return end
-
-        local moveDir = Vector3.zero
-        if FlyKeys.W then moveDir += cam.CFrame.LookVector end
-        if FlyKeys.S then moveDir -= cam.CFrame.LookVector end
-        if FlyKeys.A then moveDir -= cam.CFrame.RightVector end
-        if FlyKeys.D then moveDir += cam.CFrame.RightVector end
-        if FlyKeys.Space then moveDir += Vector3.new(0, 1, 0) end
-        if FlyKeys.Shift then moveDir -= Vector3.new(0, 1, 0) end
-
-        if moveDir.Magnitude > 0 then
-            moveDir = moveDir.Unit * FlySpeedValue
-        end
-
-        bv.Velocity = moveDir
-        bg.CFrame = CFrame.new(root.Position, root.Position + cam.CFrame.LookVector)
-
-        -- Força o estado para evitar que o anti-cheat detecte "Freefall"
-        local hum = char:FindFirstChildOfClass("Humanoid")
-        if hum then
-            if hum:GetState() == Enum.HumanoidStateType.Freefall then
-                hum:ChangeState(Enum.HumanoidStateType.Running)
-            end
-        end
-    end)
-end
-
+-- F / SPACE para cavalo
 UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
-    if input.KeyCode == Enum.KeyCode.W then FlyKeys.W = true end
-    if input.KeyCode == Enum.KeyCode.A then FlyKeys.A = true end
-    if input.KeyCode == Enum.KeyCode.S then FlyKeys.S = true end
-    if input.KeyCode == Enum.KeyCode.D then FlyKeys.D = true end
-    if input.KeyCode == Enum.KeyCode.Space then FlyKeys.Space = true end
-    if input.KeyCode == Enum.KeyCode.LeftShift then FlyKeys.Shift = true end
-end)
 
-UserInputService.InputEnded:Connect(function(input)
-    if input.KeyCode == Enum.KeyCode.W then FlyKeys.W = false end
-    if input.KeyCode == Enum.KeyCode.A then FlyKeys.A = false end
-    if input.KeyCode == Enum.KeyCode.S then FlyKeys.S = false end
-    if input.KeyCode == Enum.KeyCode.D then FlyKeys.D = false end
-    if input.KeyCode == Enum.KeyCode.Space then FlyKeys.Space = false end
-    if input.KeyCode == Enum.KeyCode.LeftShift then FlyKeys.Shift = false end
-end)
-
--- ============================================================
--- ANTI-267 (Bypass de Kick)
--- ============================================================
-local function installAntiKickHooks()
-    pcall(function()
-        local mt = getrawmetatable(game)
-        if not mt or not mt.__namecall then return end
-        setreadonly(mt, false)
-        local oldNamecall = mt.__namecall
-        mt.__namecall = newcclosure(function(self, ...)
-            local method = getnamecallmethod()
-            if not checkcaller() then
-                -- Bloqueia qualquer tentativa de Kick
-                if method == "Kick" then
-                    return nil
-                end
-                -- Bloqueia chamadas remotas suspeitas (anti-cheat)
-                if method == "FireServer" or method == "InvokeServer" then
-                    local name = tostring(self):lower()
-                    if name:find("kick") or name:find("ban") or name:find("anticheat") or name:find("detect") or name:find("flag") then
-                        return nil
-                    end
-                end
-            end
-            return oldNamecall(self, ...)
-        end)
-        setreadonly(mt, true)
-    end)
-end
-
--- ============================================================
--- ANTI INPUT AGRESSIVO (Lock de Posição + Hooks de CFrame)
--- ============================================================
-local AntiInput = {
-    Enabled = false,
-    OldNewIndex = nil,
-    OldPivotTo = nil,
-    OldSetPrimaryPartCFrame = nil,
-    Hooked = false,
-}
-
-local function installAntiInputHooks()
-    if AntiInput.Hooked then return end
-    pcall(function()
-        local mt = getrawmetatable(game)
-        if mt and not AntiInput.OldNewIndex then
-            setreadonly(mt, false)
-            AntiInput.OldNewIndex = mt.__newindex
-            mt.__newindex = newcclosure(function(self, key, value)
-                if AntiInput.Enabled and not checkcaller() then
-                    if key == "CFrame" and self:IsA("BasePart") and self.Name == "HumanoidRootPart" and self.Parent == LocalPlayer.Character then
-                        if State.ManualReset then return AntiInput.OldNewIndex(self, key, value) end
-                        local hum = self.Parent:FindFirstChildOfClass("Humanoid")
-                        if hum and hum.Health <= 0 then return AntiInput.OldNewIndex(self, key, value) end
-                        if typeof(value) == "CFrame" then
-                            local dist = (value.Position - self.Position).Magnitude
-                            if dist > Config.AntiInputMaxDistance then
-                                return -- BLOQUEIA TELEPORTE EXTERNO
-                            end
-                        end
-                    end
-                end
-                return AntiInput.OldNewIndex(self, key, value)
-            end)
-            setreadonly(mt, true)
-        end
-    end)
-
-    -- Hook em PivotTo
-    pcall(function()
-        local char = LocalPlayer.Character
-        if hookfunction and char and char.PivotTo then
-            AntiInput.OldPivotTo = char.PivotTo
-            hookfunction(char.PivotTo, newcclosure(function(self, cframe)
-                if AntiInput.Enabled and self == LocalPlayer.Character and not checkcaller() then
-                    if State.ManualReset then return AntiInput.OldPivotTo(self, cframe) end
-                    local hum = self:FindFirstChildOfClass("Humanoid")
-                    if hum and hum.Health <= 0 then return AntiInput.OldPivotTo(self, cframe) end
-                    local root = getRoot(self)
-                    if root and typeof(cframe) == "CFrame" then
-                        local dist = (cframe.Position - root.Position).Magnitude
-                        if dist > Config.AntiInputMaxDistance then return end
-                    end
-                end
-                return AntiInput.OldPivotTo(self, cframe)
-            end))
-        end
-    end)
-
-    -- Hook em SetPrimaryPartCFrame (Model)
-    pcall(function()
-        local char = LocalPlayer.Character
-        if hookfunction and char and char.SetPrimaryPartCFrame then
-            AntiInput.OldSetPrimaryPartCFrame = char.SetPrimaryPartCFrame
-            hookfunction(char.SetPrimaryPartCFrame, newcclosure(function(self, cframe)
-                if AntiInput.Enabled and self == LocalPlayer.Character and not checkcaller() then
-                    if State.ManualReset then return AntiInput.OldSetPrimaryPartCFrame(self, cframe) end
-                    local hum = self:FindFirstChildOfClass("Humanoid")
-                    if hum and hum.Health <= 0 then return AntiInput.OldSetPrimaryPartCFrame(self, cframe) end
-                    local root = getRoot(self)
-                    if root and typeof(cframe) == "CFrame" then
-                        local dist = (cframe.Position - root.Position).Magnitude
-                        if dist > Config.AntiInputMaxDistance then return end
-                    end
-                end
-                return AntiInput.OldSetPrimaryPartCFrame(self, cframe)
-            end))
-        end
-    end)
-
-    AntiInput.Hooked = true
-end
-
-local function setAntiInput(state)
-    AntiInput.Enabled = state
-    State.AntiInputLockEnabled = state
-    if state then
-        installAntiInputHooks()
-        -- Salva posição segura inicial
+    if input.KeyCode == Enum.KeyCode.F then
         local char = LocalPlayer.Character
         if char then
-            local root = getRoot(char)
-            if root then State.LastSafePosition = root.Position end
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            if hum and hum.SeatPart then
+                pcall(function() hum.Sit = false end)
+                State.HorseMounted = false
+                State.FallbackMounted = false
+            end
         end
     end
-end
 
--- Loop de Lock de Posição (Anti Input "Muralha")
-RunService.Heartbeat:Connect(function()
-    if not State.AntiInputLockEnabled then return end
-    local char = LocalPlayer.Character
-    if not char then return end
-    local root = char:FindFirstChild("HumanoidRootPart")
-    if not root or not root.Parent then return end
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    if hum and hum.Health <= 0 then return end
-
-    if State.LastSafePosition then
-        local currentPos = root.Position
-        local distance = (currentPos - State.LastSafePosition).Magnitude
-        if distance > (Config.AntiInputMaxDistance * 1.5) then
-            -- Detectou teleporte externo! Reverte para a posição segura
-            pcall(function()
-                root.CFrame = CFrame.new(State.LastSafePosition)
-            end)
-            return
+    if input.KeyCode == Enum.KeyCode.Space and State.FallbackMounted then
+        local char = LocalPlayer.Character
+        if char then
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            if hum and hum.SeatPart then
+                local seat = hum.SeatPart
+                task.defer(function()
+                    task.wait(0.05)
+                    if hum and hum.Health > 0 and seat and seat.Parent and hum.SeatPart == nil then
+                        pcall(function() seat:Sit(hum) end)
+                    end
+                end)
+            end
         end
     end
-    -- Atualiza a posição segura continuamente (para não bloquear movimento normal)
-    State.LastSafePosition = root.Position
+end)
+
+task.spawn(function()
+    while true do
+        task.wait(0.5)
+        local char = LocalPlayer.Character
+        if char then
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            if hum and not hum.SeatPart and State.HorseMounted then
+                State.HorseMounted = false
+                State.FallbackMounted = false
+            end
+        end
+    end
 end)
 
 -- ============================================================
@@ -738,6 +539,7 @@ local function hookDeathAndHealth(hum)
         if Config.AntiFallAll or Config.FlyEnabled or State.Teleporting then
             pcall(function()
                 if hum and hum.Parent then
+                    hum.MaxHealth = 1e9
                     hum.Health = hum.MaxHealth
                     hum:ChangeState(Enum.HumanoidStateType.Running)
                 end
@@ -750,7 +552,10 @@ local function hookDeathAndHealth(hum)
         if State.ManualReset then return end
         if (Config.AntiFallAll or Config.FlyEnabled or State.Teleporting)
            and health < hum.MaxHealth then
-            pcall(function() hum.Health = hum.MaxHealth end)
+            pcall(function()
+                if hum.MaxHealth < 1e9 then hum.MaxHealth = 1e9 end
+                hum.Health = hum.MaxHealth
+            end)
         end
     end)
     table.insert(HardProtect.Connections, healthConn)
@@ -778,7 +583,8 @@ local function installHardProtection()
                     if state == Enum.HumanoidStateType.Dead
                        or state == Enum.HumanoidStateType.FallingDown
                        or state == Enum.HumanoidStateType.Ragdoll
-                       or state == Enum.HumanoidStateType.PlatformStanding then
+                       or state == Enum.HumanoidStateType.PlatformStanding
+                       or (Config.FlyEnabled and (state == Enum.HumanoidStateType.Freefall or state == Enum.HumanoidStateType.Physics)) then
                         return
                     end
                 end
@@ -802,7 +608,7 @@ local function installHardProtection()
                 if State.ManualReset then
                     return HardProtect.OldNewIndex(self, key, value)
                 end
-                if (HardProtect.Enabled or Config.AntiFallAll or State.Teleporting)
+                if (HardProtect.Enabled or Config.AntiFallAll or Config.FlyEnabled or State.Teleporting)
                    and key == "Health"
                    and self:IsA("Humanoid")
                    and isLocalHumanoid(self)
@@ -839,7 +645,68 @@ local function setHardProtection(state)
 end
 
 -- ============================================================
--- ANTI FALL
+-- PROTEÇÃO AGRESSIVA DO FLY
+-- ============================================================
+local function enforceFlyProtection()
+    if not Config.FlyEnabled then return end
+
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+
+    if not HardProtect.Enabled or not HardProtect.HooksInstalled then
+        setHardProtection(true)
+    end
+
+    pcall(function()
+        Workspace.FallenPartsDestroyHeight = -math.huge
+    end)
+
+    pcall(function()
+        if hum.MaxHealth < 1e9 then hum.MaxHealth = 1e9 end
+        if hum.Health < hum.MaxHealth then hum.Health = hum.MaxHealth end
+    end)
+
+    pcall(function()
+        hum.BreakJointsOnDeath = false
+        hum.RequiresNeck = false
+    end)
+
+    pcall(function()
+        hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.Physics, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.Freefall, false)
+    end)
+
+    if hum.PlatformStand then
+        pcall(function() hum.PlatformStand = false end)
+    end
+
+    pcall(function()
+        local s = hum:GetState()
+        if s == Enum.HumanoidStateType.Dead
+           or s == Enum.HumanoidStateType.Freefall
+           or s == Enum.HumanoidStateType.Physics
+           or s == Enum.HumanoidStateType.FallingDown
+           or s == Enum.HumanoidStateType.Ragdoll
+           or s == Enum.HumanoidStateType.PlatformStanding then
+            hum:ChangeState(Enum.HumanoidStateType.Running)
+        end
+    end)
+
+    -- Mantém o root livre
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if root and root.Anchored then
+        pcall(function() root.Anchored = false end)
+    end
+end
+
+-- ============================================================
+-- ANTI FALL NORMAL
 -- ============================================================
 local function enforceFallProtection()
     if not Config.AntiFallAll then return end
@@ -894,11 +761,299 @@ local function enforceFallProtection()
     local root = char:FindFirstChild("HumanoidRootPart")
     if root and root.Anchored then pcall(function() root.Anchored = false end) end
 
-    if root and not State.Teleporting and not isSeated(hum) then
+    if root and not State.Teleporting and not isSeated(hum) and not Config.FlyEnabled then
         local v = root.Velocity
         if v.Y < -50 then root.Velocity = Vector3.new(v.X, -50, v.Z) end
     end
 end
+
+-- ============================================================
+-- FLY (Infinite Yield Style + Proteção Agressiva)
+-- ============================================================
+local FlyKeys = {W=false, A=false, S=false, D=false, Space=false, Shift=false}
+
+local function stopFly()
+    if State.FlyConnection then
+        pcall(function() State.FlyConnection:Disconnect() end)
+        State.FlyConnection = nil
+    end
+    if State.FlyBodyVelocity then
+        pcall(function() State.FlyBodyVelocity:Destroy() end)
+        State.FlyBodyVelocity = nil
+    end
+    if State.FlyBodyGyro then
+        pcall(function() State.FlyBodyGyro:Destroy() end)
+        State.FlyBodyGyro = nil
+    end
+
+    pcall(function()
+        Workspace.FallenPartsDestroyHeight = State.OriginalFallenDestroyHeight
+    end)
+
+    local char = LocalPlayer.Character
+    if char then
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            pcall(function()
+                hum:SetStateEnabled(Enum.HumanoidStateType.Freefall, true)
+                hum:SetStateEnabled(Enum.HumanoidStateType.Physics, true)
+                hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
+                hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, true)
+                hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, true)
+            end)
+        end
+    end
+end
+
+local function startFly()
+    stopFly()
+
+    local char = LocalPlayer.Character
+    if not char then return end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+
+    enforceFlyProtection()
+
+    local bv = Instance.new("BodyVelocity")
+    bv.Name = "FlyBodyVelocity"
+    bv.Parent = root
+    bv.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+    bv.Velocity = Vector3.zero
+
+    local bg = Instance.new("BodyGyro")
+    bg.Name = "FlyBodyGyro"
+    bg.Parent = root
+    bg.MaxTorque = Vector3.new(1e5, 1e5, 1e5)
+    bg.P = 10000
+    bg.D = 500
+    bg.CFrame = root.CFrame
+
+    State.FlyBodyVelocity = bv
+    State.FlyBodyGyro = bg
+
+    State.FlyConnection = RunService.RenderStepped:Connect(function()
+        if not Config.FlyEnabled then return end
+        local char = LocalPlayer.Character
+        if not char then return end
+        local root = char:FindFirstChild("HumanoidRootPart")
+        if not root or not root.Parent then return end
+
+        enforceFlyProtection()
+
+        local cam = Workspace.CurrentCamera
+        if not cam then return end
+
+        local moveDir = Vector3.zero
+        if FlyKeys.W then moveDir += cam.CFrame.LookVector end
+        if FlyKeys.S then moveDir -= cam.CFrame.LookVector end
+        if FlyKeys.A then moveDir -= cam.CFrame.RightVector end
+        if FlyKeys.D then moveDir += cam.CFrame.RightVector end
+        if FlyKeys.Space then moveDir += Vector3.new(0, 1, 0) end
+        if FlyKeys.Shift then moveDir -= Vector3.new(0, 1, 0) end
+
+        if moveDir.Magnitude > 0 then
+            moveDir = moveDir.Unit * Config.FlySpeed
+        end
+
+        bv.Velocity = moveDir
+        bg.CFrame = CFrame.new(root.Position, root.Position + cam.CFrame.LookVector)
+
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            if hum.MaxHealth < 1e9 then hum.MaxHealth = 1e9 end
+            if hum.Health < hum.MaxHealth then hum.Health = hum.MaxHealth end
+            if hum:GetState() ~= Enum.HumanoidStateType.Running then
+                pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
+            end
+        end
+    end)
+end
+
+UserInputService.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.KeyCode == Enum.KeyCode.W then FlyKeys.W = true end
+    if input.KeyCode == Enum.KeyCode.A then FlyKeys.A = true end
+    if input.KeyCode == Enum.KeyCode.S then FlyKeys.S = true end
+    if input.KeyCode == Enum.KeyCode.D then FlyKeys.D = true end
+    if input.KeyCode == Enum.KeyCode.Space then FlyKeys.Space = true end
+    if input.KeyCode == Enum.KeyCode.LeftShift then FlyKeys.Shift = true end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if input.KeyCode == Enum.KeyCode.W then FlyKeys.W = false end
+    if input.KeyCode == Enum.KeyCode.A then FlyKeys.A = false end
+    if input.KeyCode == Enum.KeyCode.S then FlyKeys.S = false end
+    if input.KeyCode == Enum.KeyCode.D then FlyKeys.D = false end
+    if input.KeyCode == Enum.KeyCode.Space then FlyKeys.Space = false end
+    if input.KeyCode == Enum.KeyCode.LeftShift then FlyKeys.Shift = false end
+end)
+
+-- ============================================================
+-- ANTI 267 / ANTI-KICK
+-- ============================================================
+local function installAnti267Hooks()
+    pcall(function()
+        local mt = getrawmetatable(game)
+        if not mt or not mt.__namecall then return end
+        setreadonly(mt, false)
+        local oldNamecall = mt.__namecall
+        mt.__namecall = newcclosure(function(self, ...)
+            local method = getnamecallmethod()
+            if not checkcaller() then
+                if method == "Kick" then
+                    return nil
+                end
+                if method == "FireServer" or method == "InvokeServer" then
+                    local name = tostring(self):lower()
+                    if name:find("kick") or name:find("ban") or name:find("anticheat") or name:find("detect") or name:find("flag") then
+                        return nil
+                    end
+                end
+            end
+            return oldNamecall(self, ...)
+        end)
+        setreadonly(mt, true)
+    end)
+end
+
+-- ============================================================
+-- ANTI INPUT AGRESSIVO (com FIX de respawn)
+-- ============================================================
+local AntiInput = {
+    Enabled = false,
+    OldNewIndex = nil,
+    OldPivotTo = nil,
+    OldSetPrimaryPartCFrame = nil,
+    Hooked = false,
+}
+
+local function installAntiInputHooks()
+    if AntiInput.Hooked then return end
+
+    pcall(function()
+        local mt = getrawmetatable(game)
+        if mt and not AntiInput.OldNewIndex then
+            setreadonly(mt, false)
+            AntiInput.OldNewIndex = mt.__newindex
+            mt.__newindex = newcclosure(function(self, key, value)
+                if AntiInput.Enabled and not checkcaller() then
+                    if key == "CFrame"
+                       and self:IsA("BasePart")
+                       and self.Name == "HumanoidRootPart"
+                       and self.Parent == LocalPlayer.Character then
+                        if State.ManualReset or State.Teleporting then
+                            return AntiInput.OldNewIndex(self, key, value)
+                        end
+                        local hum = self.Parent:FindFirstChildOfClass("Humanoid")
+                        if hum and hum.Health <= 0 then
+                            return AntiInput.OldNewIndex(self, key, value)
+                        end
+                        if typeof(value) == "CFrame" then
+                            local dist = (value.Position - self.Position).Magnitude
+                            if dist > Config.AntiInputMaxDistance then
+                                return
+                            end
+                        end
+                    end
+                end
+                return AntiInput.OldNewIndex(self, key, value)
+            end)
+            setreadonly(mt, true)
+        end
+    end)
+
+    pcall(function()
+        local char = LocalPlayer.Character
+        if hookfunction and char and char.PivotTo then
+            AntiInput.OldPivotTo = char.PivotTo
+            hookfunction(char.PivotTo, newcclosure(function(self, cframe)
+                if AntiInput.Enabled and self == LocalPlayer.Character and not checkcaller() then
+                    if State.ManualReset or State.Teleporting then return AntiInput.OldPivotTo(self, cframe) end
+                    local hum = self:FindFirstChildOfClass("Humanoid")
+                    if hum and hum.Health <= 0 then return AntiInput.OldPivotTo(self, cframe) end
+                    local root = getRoot(self)
+                    if root and typeof(cframe) == "CFrame" then
+                        local dist = (cframe.Position - root.Position).Magnitude
+                        if dist > Config.AntiInputMaxDistance then return end
+                    end
+                end
+                return AntiInput.OldPivotTo(self, cframe)
+            end))
+        end
+    end)
+
+    pcall(function()
+        local char = LocalPlayer.Character
+        if hookfunction and char and char.SetPrimaryPartCFrame then
+            AntiInput.OldSetPrimaryPartCFrame = char.SetPrimaryPartCFrame
+            hookfunction(char.SetPrimaryPartCFrame, newcclosure(function(self, cframe)
+                if AntiInput.Enabled and self == LocalPlayer.Character and not checkcaller() then
+                    if State.ManualReset or State.Teleporting then return AntiInput.OldSetPrimaryPartCFrame(self, cframe) end
+                    local hum = self:FindFirstChildOfClass("Humanoid")
+                    if hum and hum.Health <= 0 then return AntiInput.OldSetPrimaryPartCFrame(self, cframe) end
+                    local root = getRoot(self)
+                    if root and typeof(cframe) == "CFrame" then
+                        local dist = (cframe.Position - root.Position).Magnitude
+                        if dist > Config.AntiInputMaxDistance then return end
+                    end
+                end
+                return AntiInput.OldSetPrimaryPartCFrame(self, cframe)
+            end))
+        end
+    end)
+
+    AntiInput.Hooked = true
+end
+
+local function setAntiInput(state)
+    AntiInput.Enabled = state
+    if state then
+        installAntiInputHooks()
+        local char = LocalPlayer.Character
+        if char then
+            local root = getRoot(char)
+            if root then State.LastSafePosition = root.Position end
+        end
+    else
+        State.LastSafePosition = nil
+    end
+end
+
+-- Lock de posição do Anti Input (com proteção de respawn/teleport)
+RunService.Heartbeat:Connect(function()
+    if not State.AntiInputLockEnabled and not AntiInput.Enabled then return end
+    if not AntiInput.Enabled then return end
+
+    local char = LocalPlayer.Character
+    if not char then return end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not root or not root.Parent then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum and hum.Health <= 0 then return end
+
+    if tick() < State.SpawnGraceUntil then
+        State.LastSafePosition = root.Position
+        return
+    end
+
+    if State.Teleporting or State.ManualReset then
+        State.LastSafePosition = root.Position
+        return
+    end
+
+    if State.LastSafePosition then
+        local currentPos = root.Position
+        local distance = (currentPos - State.LastSafePosition).Magnitude
+        if distance > (Config.AntiInputMaxDistance * 1.5) then
+            pcall(function()
+                root.CFrame = CFrame.new(State.LastSafePosition)
+            end)
+            return
+        end
+    end
+    State.LastSafePosition = root.Position
+end)
 
 -- ============================================================
 -- SAFE TELEPORT
@@ -943,9 +1098,6 @@ local function safeTeleport(targetCFrame, speed, trackFn)
 
     if not HardProtect.Enabled then setHardProtection(true) end
 
-    State.LastTeleportPos = goalPos
-    State.LastTeleportTime = tick()
-
     pcall(function()
         hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
         hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
@@ -967,7 +1119,7 @@ local function safeTeleport(targetCFrame, speed, trackFn)
             if trackFn and elapsed - lastGoalUpdate > 0.05 then
                 lastGoalUpdate = elapsed
                 local newCF = trackFn()
-                if newCF then goalPos = newCF.Position; State.LastTeleportPos = goalPos end
+                if newCF then goalPos = newCF.Position end
             end
 
             local currentDist = (goalPos - root.Position).Magnitude
@@ -978,6 +1130,7 @@ local function safeTeleport(targetCFrame, speed, trackFn)
             if currentDist <= step then
                 root.CFrame = CFrame.new(goalPos, root.CFrame.LookVector)
                 root.Velocity = Vector3.new(0, 0, 0)
+                State.LastSafePosition = goalPos
                 pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
                 stopTeleport()
                 task.delay(30, function() if not wasAntiFall then Config.AntiFallAll = false end end)
@@ -988,6 +1141,7 @@ local function safeTeleport(targetCFrame, speed, trackFn)
             local newPos = root.Position + dir * step
             root.CFrame = CFrame.new(newPos, root.CFrame.LookVector)
             root.Velocity = Vector3.new(0, 0, 0)
+            State.LastSafePosition = newPos
 
             pcall(function()
                 local s = hum:GetState()
@@ -1017,36 +1171,24 @@ local function safeTeleport(targetCFrame, speed, trackFn)
 end
 
 -- ============================================================
--- CHARACTER ADDED RECOVERY
+-- CHARACTER ADDED (FIX RESPAWN + FLY AUTO RECOVERY)
 -- ============================================================
 LocalPlayer.CharacterAdded:Connect(function(newChar)
-    task.wait(2)
+    -- Limpa qualquer rastro que puxava de volta para o local da morte
+    State.LastSafePosition = nil
+    State.Teleporting = false
     State.ManualReset = false
-
-    if (tick() - State.RespawnResetTime) > 60 then
-        State.RespawnRecoveryCount = 0
-        State.RespawnResetTime = tick()
-    end
-
-    if State.LastTeleportPos and (tick() - State.LastTeleportTime) < 30 then
-        State.RespawnRecoveryCount = State.RespawnRecoveryCount + 1
-        if State.RespawnRecoveryCount > 3 then
-            Rayfield:Notify({Title = "Anti-Cheat", Content = "Anti-cheat agressivo (3 mortes). Desistindo.", Duration = 5})
-            State.LastTeleportPos = nil
-            return
-        end
-        task.wait(0.2)
-        local root = newChar:FindFirstChild("HumanoidRootPart")
-        if root and State.LastTeleportPos then
-            task.wait(0.1)
-            pcall(function() root.CFrame = CFrame.new(State.LastTeleportPos) end)
-            task.wait(0.3)
-            setHardProtection(true)
-            Rayfield:Notify({Title = "Recovery", Content = "Morto pelo anti-cheat - teleportado de volta! ("..State.RespawnRecoveryCount.."/3)", Duration = 4})
-        end
-    end
+    State.SpawnGraceUntil = tick() + 2.5
 
     task.wait(0.5)
+
+    -- Zera a posição segura no novo spawn para o Anti Input não achar que é teleporte
+    local root = newChar:FindFirstChild("HumanoidRootPart")
+    if root then
+        State.LastSafePosition = root.Position
+    end
+
+    -- Reinstala proteções no novo personagem
     HardProtect.HooksInstalled = false
     HardProtect.OldTakeDamage = nil
     HardProtect.OldChangeState = nil
@@ -1056,7 +1198,16 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
     end
     HardProtect.Connections = {}
 
-    if HardProtect.Enabled then installHardProtection() end
+    if HardProtect.Enabled or Config.AntiFallAll or Config.FlyEnabled then
+        setHardProtection(true)
+    end
+
+    -- Reinstala hooks do Anti Input (PivotTo / SetPrimaryPartCFrame são por Character)
+    AntiInput.Hooked = false
+    if AntiInput.Enabled then
+        installAntiInputHooks()
+    end
+
     if Config.AntiFallAll then
         local hum = newChar:FindFirstChildOfClass("Humanoid")
         if hum then
@@ -1072,10 +1223,18 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
             end)
         end
     end
+
+    -- Se o Fly estava ligado e o personagem foi recriado, reativa proteção e Fly
+    if Config.FlyEnabled then
+        task.wait(0.2)
+        setHardProtection(true)
+        enforceFlyProtection()
+        startFly()
+    end
 end)
 
 -- ============================================================
--- ANTI-KICK (Best e Best Best)
+-- ANTI-KICKS (somente Best e Best Best)
 -- ============================================================
 local Hooks = {}
 local function toggleBestAntiKick(state)
@@ -1095,10 +1254,9 @@ local function toggleBestAntiKick(state)
 end
 
 local function setBestBestAntiKick(state)
-    -- Ativa o Best Anti-Kick + Anti-267
     toggleBestAntiKick(state)
     if state then
-        installAntiKickHooks()
+        installAnti267Hooks()
     end
 end
 
@@ -1538,7 +1696,10 @@ end)
 -- LOOPS
 -- ============================================================
 RunService.Stepped:Connect(function()
-    pcall(function() enforceFallProtection() end)
+    pcall(function()
+        enforceFallProtection()
+        if Config.FlyEnabled then enforceFlyProtection() end
+    end)
 end)
 
 RunService.RenderStepped:Connect(function()
@@ -1553,6 +1714,7 @@ RunService.RenderStepped:Connect(function()
         updateAimbot()
         updateESP()
         enforceFallProtection()
+        if Config.FlyEnabled then enforceFlyProtection() end
     end)
 end)
 
@@ -1578,14 +1740,8 @@ RunService.Heartbeat:Connect(function()
             end
         end
 
-        if Config.FlyEnabled and root and hum then
-            if not HardProtect.HooksInstalled then installHardProtection() end
-            hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
-            hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
-            if hum.Health < hum.MaxHealth then hum.Health = hum.MaxHealth end
-            -- O Fly agora é controlado pelo BodyVelocity/BodyGyro
-        end
         enforceFallProtection()
+        if Config.FlyEnabled then enforceFlyProtection() end
     end)
 end)
 
@@ -1664,7 +1820,9 @@ PlayerTab:CreateToggle({
         Config.FlyEnabled = v
         if v then
             setHardProtection(true)
+            enforceFlyProtection()
             startFly()
+            Rayfield:Notify({Title = "Fly", Content = "Protecao agressiva ativada! Imortal no Fly.", Duration = 4})
         else
             stopFly()
             local char = LocalPlayer.Character
@@ -1678,7 +1836,7 @@ PlayerTab:CreateToggle({
         end
     end
 })
-PlayerTab:CreateSlider({ Name = "Velocidade do Fly", Range = {20, 300}, Increment = 5, CurrentValue = 80, Callback = function(v) FlySpeedValue = v end })
+PlayerTab:CreateSlider({ Name = "Velocidade do Fly", Range = {20, 300}, Increment = 5, CurrentValue = 80, Callback = function(v) Config.FlySpeed = v end })
 PlayerTab:CreateToggle({ Name = "Noclip", CurrentValue = false, Callback = function(v) Config.Noclip = v end })
 PlayerTab:CreateToggle({
     Name = "Anti Fall",
@@ -1935,7 +2093,7 @@ ExploitTab:CreateToggle({
     Callback = function(v)
         Config.AntiInput = v
         setAntiInput(v)
-        if v then Rayfield:Notify({Title = "Anti Input", Content = "Modo Muralha ativado! Teleportes externos bloqueados.", Duration = 4}) end
+        if v then Rayfield:Notify({Title = "Anti Input", Content = "Modo Muralha ativado!", Duration = 4}) end
     end
 })
 ExploitTab:CreateSlider({ Name = "Distancia Max", Range = {10, 200}, Increment = 5, CurrentValue = 50, Callback = function(v) Config.AntiInputMaxDistance = v end })
