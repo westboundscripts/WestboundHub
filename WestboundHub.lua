@@ -1,9 +1,10 @@
 -- ============================================================
 -- CHOCO HUB | Westbound
 -- Key System: Rayfield nativo
--- + Aimbot com Meu Time corrigido
+-- + Notificacoes de Entrada/Saida (canto superior direito)
+-- + Wallbang otimizado (sem lag)
+-- + Aimbot sem Civilians | Meu Time corrigido
 -- + Goto Instantaneo (+10 studs no ar)
--- + Atirar Atraves das Paredes (Wallbang)
 -- + Fly Agressivo | Anti Input Muralha | FIX Respawn
 -- Tecla do Menu: CTRL DIREITO
 -- ============================================================
@@ -13,6 +14,7 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 local Lighting = game:GetService("Lighting")
+local TweenService = game:GetService("TweenService")
 
 local LocalPlayer = Players.LocalPlayer
 local Camera = Workspace.CurrentCamera
@@ -34,6 +36,7 @@ local Config = {
     MyTeam = "Auto",
     AimbotSpecificAnimal = "All",
     Wallbang = false,
+    JoinLeaveNotify = false,
 
     ESPPlayers = false,
     ESPAnimals = false,
@@ -92,8 +95,9 @@ local State = {
     FlyBodyGyro = nil,
     FlyConnection = nil,
     OriginalFallenDestroyHeight = Workspace.FallenPartsDestroyHeight,
-    WallbangParts = {},
-    WallbangLoop = nil,
+    RaycastHookInstalled = false,
+    NotifyGui = nil,
+    NotifyContainer = nil,
 }
 
 -- ============================================================
@@ -130,7 +134,7 @@ local function isSeated(hum)
 end
 
 -- ============================================================
--- TEAM DETECTION (COM MEU TIME INVERTIDO CORRIGIDO)
+-- TEAM DETECTION
 -- ============================================================
 local function getRawTeamName(plr)
     if not plr then return nil end
@@ -158,7 +162,7 @@ local function getRawTeamName(plr)
         local parent = char.Parent
         if parent and parent ~= Workspace then
             local pn = parent.Name:lower()
-            if pn:find("cowboy") or pn:find("outlaw") then return parent.Name end
+            if pn:find("cowboy") or pn:find("outlaw") or pn:find("civilian") then return parent.Name end
         end
     end
     return nil
@@ -168,6 +172,9 @@ local function getTeamType(plr)
     local name = getRawTeamName(plr)
     if not name then return "Neutral" end
     local n = name:lower()
+    if n:find("civilian") or n:find("civil") or n:find("neutro") or n:find("neutral") then
+        return "Neutral"
+    end
     if n:find("outlaw") or n:find("outlaws") or n:find("bandido") or n:find("criminal") or n:find("gang") then
         return "Outlaw"
     end
@@ -175,18 +182,6 @@ local function getTeamType(plr)
         return "Cowboy"
     end
     return "Neutral"
-end
-
-local function getMyTeamType()
-    if Config.MyTeam and Config.MyTeam ~= "Auto" then
-        -- Invertido conforme solicitado:
-        -- Selecionar Cowboy -> mira Cowboy (ignora Outlaw)
-        -- Selecionar Outlaw -> mira Outlaw (ignora Cowboy)
-        if Config.MyTeam == "Cowboy" then return "Outlaw" end
-        if Config.MyTeam == "Outlaw" then return "Cowboy" end
-        return Config.MyTeam
-    end
-    return getTeamType(LocalPlayer)
 end
 
 -- ============================================================
@@ -203,6 +198,137 @@ local function isAnimalName(name)
     if n:find("legendary") or n:find("lendario") or n:find("rare") or n:find("raro") then return true end
     return false
 end
+
+-- ============================================================
+-- NOTIFICACOES DE ENTRADA/SAIDA (CANTO SUPERIOR DIREITO)
+-- ============================================================
+local function getTeamColor(teamType)
+    if teamType == "Cowboy" then return Color3.fromRGB(0, 150, 255) end
+    if teamType == "Outlaw" then return Color3.fromRGB(255, 60, 60) end
+    return Color3.fromRGB(170, 170, 170)
+end
+
+local function ensureNotifyGui()
+    if State.NotifyGui and State.NotifyGui.Parent then return end
+    local parent = (gethui and gethui()) or game:GetService("CoreGui")
+    local sg = Instance.new("ScreenGui")
+    sg.Name = "ChocoHubNotifications"
+    sg.ResetOnSpawn = false
+    sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    sg.IgnoreGuiInset = true
+    pcall(function() sg.Parent = parent end)
+    if not sg.Parent then pcall(function() sg.Parent = LocalPlayer:WaitForChild("PlayerGui") end) end
+
+    local container = Instance.new("Frame")
+    container.Name = "Container"
+    container.Size = UDim2.new(0, 320, 1, -40)
+    container.Position = UDim2.new(1, -20, 0, 20)
+    container.AnchorPoint = Vector2.new(1, 0)
+    container.BackgroundTransparency = 1
+    container.Parent = sg
+
+    local layout = Instance.new("UIListLayout")
+    layout.Padding = UDim.new(0, 8)
+    layout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+    layout.VerticalAlignment = Enum.VerticalAlignment.Top
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Parent = container
+
+    State.NotifyGui = sg
+    State.NotifyContainer = container
+end
+
+local function showJoinLeaveToast(plr, action)
+    if not Config.JoinLeaveNotify then return end
+    ensureNotifyGui()
+    if not State.NotifyContainer then return end
+
+    local teamType = getTeamType(plr)
+    local teamColor = getTeamColor(teamType)
+    local isJoin = (action == "Entrou")
+    local accent = isJoin and Color3.fromRGB(80, 220, 130) or Color3.fromRGB(255, 80, 80)
+
+    local card = Instance.new("Frame")
+    card.Size = UDim2.new(0, 300, 0, 64)
+    card.Position = UDim2.new(0, 340, 0, 0)
+    card.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
+    card.BackgroundTransparency = 0.08
+    card.BorderSizePixel = 0
+    card.ClipsDescendants = true
+    card.Parent = State.NotifyContainer
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 8)
+    corner.Parent = card
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = teamColor
+    stroke.Thickness = 1.5
+    stroke.Transparency = 0.25
+    stroke.Parent = card
+
+    local bar = Instance.new("Frame")
+    bar.Size = UDim2.new(0, 5, 1, 0)
+    bar.BackgroundColor3 = teamColor
+    bar.BorderSizePixel = 0
+    bar.Parent = card
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -20, 0, 24)
+    title.Position = UDim2.new(0, 14, 0, 6)
+    title.BackgroundTransparency = 1
+    title.Text = "Jogador " .. action
+    title.TextColor3 = accent
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 14
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = card
+
+    local body = Instance.new("TextLabel")
+    body.Size = UDim2.new(1, -20, 0, 24)
+    body.Position = UDim2.new(0, 14, 0, 30)
+    body.BackgroundTransparency = 1
+    body.Text = plr.DisplayName .. " (@" .. plr.Name .. ") - " .. teamType
+    body.TextColor3 = Color3.fromRGB(235, 235, 235)
+    body.Font = Enum.Font.Gotham
+    body.TextSize = 13
+    body.TextXAlignment = Enum.TextXAlignment.Left
+    body.TextTruncate = Enum.TextTruncate.AtEnd
+    body.Parent = card
+
+    local tweenIn = TweenService:Create(card, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+        Position = UDim2.new(0, 0, 0, 0)
+    })
+    tweenIn:Play()
+
+    task.delay(4.5, function()
+        if not card.Parent then return end
+        local tweenOut = TweenService:Create(card, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+            Position = UDim2.new(0, 340, 0, 0),
+            BackgroundTransparency = 1
+        })
+        tweenOut:Play()
+        task.delay(0.35, function()
+            if card.Parent then card:Destroy() end
+        end)
+    end)
+end
+
+Players.PlayerAdded:Connect(function(plr)
+    if plr == LocalPlayer then return end
+    task.delay(1, function()
+        if Config.JoinLeaveNotify then
+            showJoinLeaveToast(plr, "Entrou")
+        end
+    end)
+end)
+
+Players.PlayerRemoving:Connect(function(plr)
+    if plr == LocalPlayer then return end
+    if Config.JoinLeaveNotify then
+        showJoinLeaveToast(plr, "Saiu")
+    end
+end)
 
 -- ============================================================
 -- HORSE
@@ -359,9 +485,6 @@ local function spawnHorseNearPlayer()
     return clone
 end
 
--- ============================================================
--- MOUNT
--- ============================================================
 local function tryProximityPromptMount(horse, hum, seat)
     local prompts = {}
     for _, obj in ipairs(horse:GetDescendants()) do
@@ -474,7 +597,6 @@ end
 -- F / SPACE para cavalo
 UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
-
     if input.KeyCode == Enum.KeyCode.F then
         local char = LocalPlayer.Character
         if char then
@@ -655,59 +777,58 @@ local function setHardProtection(state)
 end
 
 -- ============================================================
--- WALLBANG (ATIRAR ATRAVES DAS PAREDES)
+-- WALLBANG OTIMIZADO (SEM LAG - APENAS RAYCAST HOOK)
 -- ============================================================
-local function isTargetPart(part)
-    if not part or not part:IsA("BasePart") then return false end
-    if LocalPlayer.Character and part:IsDescendantOf(LocalPlayer.Character) then return true end
-    local p = part
-    local depth = 0
-    while p and p ~= Workspace and depth < 6 do
-        depth = depth + 1
-        if p:IsA("Model") then
-            if p:FindFirstChildOfClass("Humanoid") then return true end
-            if Players:GetPlayerFromCharacter(p) then return true end
-            if isHorseModel(p) then return true end
+local function buildWallbangIncludeList()
+    local list = {}
+    local terrain = Workspace:FindFirstChildOfClass("Terrain")
+    if terrain then table.insert(list, terrain) end
+    local animals = Workspace:FindFirstChild("Animals")
+    if animals then table.insert(list, animals) end
+    if LocalPlayer.Character then table.insert(list, LocalPlayer.Character) end
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer and p.Character then
+            table.insert(list, p.Character)
         end
-        if p:IsA("Seat") or p:IsA("VehicleSeat") then return true end
-        if p:IsA("Tool") then return true end
-        if p.Name == "Animals" then return true end
-        p = p.Parent
     end
-    return false
+    return list
 end
 
-local function refreshWallbangParts()
-    if not Config.Wallbang then return end
-    for _, obj in ipairs(Workspace:GetDescendants()) do
-        if obj:IsA("BasePart") and not isTargetPart(obj) then
-            if obj.CanQuery then
-                State.WallbangParts[obj] = true
-                pcall(function() obj.CanQuery = false end)
+local function installWallbangRaycastHook()
+    if State.RaycastHookInstalled then return end
+    State.RaycastHookInstalled = true
+
+    pcall(function()
+        local mt = getrawmetatable(game)
+        if not mt or not mt.__namecall then return end
+        setreadonly(mt, false)
+        local oldNamecall = mt.__namecall
+        mt.__namecall = newcclosure(function(self, ...)
+            local method = getnamecallmethod()
+            if not checkcaller() and Config.Wallbang and method == "Raycast" then
+                local args = {...}
+                local params = args[3]
+                if typeof(params) == "RaycastParams" then
+                    local newParams = RaycastParams.new()
+                    newParams.FilterType = Enum.RaycastFilterType.Include
+                    newParams.FilterDescendantsInstances = buildWallbangIncludeList()
+                    newParams.IgnoreWater = params.IgnoreWater
+                    newParams.RespectCanCollide = false
+                    args[3] = newParams
+                    return oldNamecall(self, table.unpack(args))
+                end
             end
-        end
-    end
+            return oldNamecall(self, ...)
+        end)
+        setreadonly(mt, true)
+    end)
 end
 
 local function setWallbang(state)
     Config.Wallbang = state
     if state then
-        refreshWallbangParts()
-        if not State.WallbangLoop then
-            State.WallbangLoop = task.spawn(function()
-                while Config.Wallbang do
-                    task.wait(1)
-                    if Config.Wallbang then refreshWallbangParts() end
-                end
-            end)
-        end
-    else
-        for part in pairs(State.WallbangParts) do
-            if part and part.Parent then
-                pcall(function() part.CanQuery = true end)
-            end
-        end
-        State.WallbangParts = {}
+        installWallbangRaycastHook()
+        Rayfield:Notify({Title = "Wallbang", Content = "Tiros atravessam paredes (modo otimizado).", Duration = 3})
     end
 end
 
@@ -956,13 +1077,9 @@ UserInputService.InputEnded:Connect(function(input)
 end)
 
 -- ============================================================
--- ANTI 267 / ANTI-KICK + WALLBANG RAYCAST HOOK
+-- ANTI 267 / ANTI-KICK
 -- ============================================================
-local RaycastHooksInstalled = false
-local function installAnti267AndRaycastHooks()
-    if RaycastHooksInstalled then return end
-    RaycastHooksInstalled = true
-
+local function installAnti267Hooks()
     pcall(function()
         local mt = getrawmetatable(game)
         if not mt or not mt.__namecall then return end
@@ -978,25 +1095,6 @@ local function installAnti267AndRaycastHooks()
                     local name = tostring(self):lower()
                     if name:find("kick") or name:find("ban") or name:find("anticheat") or name:find("detect") or name:find("flag") then
                         return nil
-                    end
-                end
-                -- Wallbang: intercepta Raycast para ignorar paredes
-                if Config.Wallbang and method == "Raycast" then
-                    local args = {...}
-                    local params = args[3]
-                    if typeof(params) == "RaycastParams" then
-                        local ignore = {}
-                        local ok, existing = pcall(function() return params.FilterDescendantsInstances end)
-                        if ok and existing then
-                            for _, v in ipairs(existing) do table.insert(ignore, v) end
-                        end
-                        for part in pairs(State.WallbangParts) do
-                            if part and part.Parent then table.insert(ignore, part) end
-                        end
-                        pcall(function()
-                            params.FilterType = Enum.RaycastFilterType.Exclude
-                            params.FilterDescendantsInstances = ignore
-                        end)
                     end
                 end
             end
@@ -1145,8 +1243,6 @@ end)
 -- ============================================================
 -- GOTO INSTANTANEO (+10 STUDS NO AR)
 -- ============================================================
-local Goto = { Active = false }
-
 local function instantGoto(targetRoot)
     if not targetRoot or not targetRoot.Parent then return false, "Alvo invalido" end
     local char = LocalPlayer.Character
@@ -1173,7 +1269,6 @@ local function instantGoto(targetRoot)
         hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, false)
     end)
 
-    -- Teleporte instantaneo 10 studs acima do alvo
     local targetPos = targetRoot.Position + Vector3.new(0, 10, 0)
     root.CFrame = CFrame.new(targetPos, root.CFrame.LookVector)
     root.Velocity = Vector3.new(0, 0, 0)
@@ -1193,7 +1288,7 @@ local function instantGoto(targetRoot)
 end
 
 -- ============================================================
--- SAFE TELEPORT (usado apenas para TP Animal)
+-- SAFE TELEPORT (TP ANIMAL)
 -- ============================================================
 local Teleport = { Active = false, Connection = nil }
 
@@ -1366,7 +1461,7 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
 end)
 
 -- ============================================================
--- ANTI-KICKS (somente Best e Best Best)
+-- ANTI-KICKS
 -- ============================================================
 local Hooks = {}
 local function toggleBestAntiKick(state)
@@ -1388,12 +1483,12 @@ end
 local function setBestBestAntiKick(state)
     toggleBestAntiKick(state)
     if state then
-        installAnti267AndRaycastHooks()
+        installAnti267Hooks()
     end
 end
 
 -- ============================================================
--- AIMBOT
+-- AIMBOT (SEM CIVILIANS + MEU TIME CORRIGIDO)
 -- ============================================================
 local function updateAimbot()
     if not Config.AimbotPlayers and not Config.AimbotAnimals then
@@ -1412,7 +1507,7 @@ local function updateAimbot()
     local myRoot = getRoot(char)
     if not myRoot then State.LockedTarget = nil; return end
 
-    local myTeam = getMyTeamType()
+    local localTeam = getTeamType(LocalPlayer)
     local bestModel = nil
     local bestRoot = nil
     local bestDist = Config.MaxDistance
@@ -1420,10 +1515,27 @@ local function updateAimbot()
     if Config.AimbotPlayers then
         for _, p in ipairs(Players:GetPlayers()) do
             if p ~= LocalPlayer and isAlive(p.Character) then
+                local teamType = getTeamType(p)
                 local skip = false
-                if Config.TeamCheck and myTeam ~= "Neutral" then
-                    if getTeamType(p) == myTeam then skip = true end
+
+                -- SEMPRE ignora Civilian / Neutral
+                if teamType == "Neutral" then
+                    skip = true
                 end
+
+                -- Meu Time: Cowboy mira Cowboy, Outlaw mira Outlaw, Auto usa TeamCheck
+                if not skip then
+                    if Config.MyTeam == "Cowboy" then
+                        if teamType ~= "Cowboy" then skip = true end
+                    elseif Config.MyTeam == "Outlaw" then
+                        if teamType ~= "Outlaw" then skip = true end
+                    else
+                        if Config.TeamCheck and localTeam ~= "Neutral" and teamType == localTeam then
+                            skip = true
+                        end
+                    end
+                end
+
                 if not skip then
                     local r = getRoot(p.Character)
                     if r then
@@ -1562,7 +1674,7 @@ local function updateESP()
                 if root then
                     local dist = math.floor((myRoot.Position - root.Position).Magnitude)
                     if dist <= Config.ESPMaxDistance then
-                        local teamName = "Neutro"
+                        local teamName = "Civilian"
                         local color = Config.ESPColorNeutral
                         local teamType = getTeamType(p)
                         if teamType == "Cowboy" then color = Config.ESPColorCowboy; teamName = "Cowboy"
@@ -1927,12 +2039,7 @@ CombatTab:CreateSection("Wallbang")
 CombatTab:CreateToggle({
     Name = "Atirar Atraves das Paredes",
     CurrentValue = false,
-    Callback = function(v)
-        setWallbang(v)
-        if v then
-            Rayfield:Notify({Title = "Wallbang", Content = "Paredes ignoradas nos tiros!", Duration = 3})
-        end
-    end
+    Callback = function(v) setWallbang(v) end
 })
 
 -- ============================================================
@@ -2042,6 +2149,19 @@ PlayerTab:CreateButton({ Name = "Parar TP", Callback = function() stopTeleport()
 -- ABA CLIENT
 -- ============================================================
 local ClientTab = Window:CreateTab("Client", nil)
+ClientTab:CreateSection("Notificacoes")
+ClientTab:CreateToggle({
+    Name = "Notificacoes de Entrada/Saida",
+    CurrentValue = false,
+    Callback = function(v)
+        Config.JoinLeaveNotify = v
+        if v then
+            ensureNotifyGui()
+            Rayfield:Notify({Title = "Notificacoes", Content = "Mostrando jogadores que entram e saem.", Duration = 3})
+        end
+    end
+})
+
 ClientTab:CreateSection("Tempo")
 ClientTab:CreateToggle({ Name = "Day Time", CurrentValue = false, Callback = function(v) if v then setForceTime("day") else setForceTime(nil) end end })
 ClientTab:CreateToggle({ Name = "Night Time", CurrentValue = false, Callback = function(v) if v then setForceTime("night") else setForceTime(nil) end end })
