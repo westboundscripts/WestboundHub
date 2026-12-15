@@ -1,6 +1,7 @@
 -- ============================================================
 -- WESTBOUND TITAN HUB v24 | BEST HUNTER EDITION
 -- + TP Animal por Raridade | Fullbright real | Xray + Highlight vermelho
+-- + FOV da Visão | Anti Fall Damage | Fly Seguro (não morre)
 -- Tecla do Menu: CTRL DIREITO
 -- ============================================================
 
@@ -55,6 +56,7 @@ local Config = {
     FlyEnabled = false,
     FlySpeed = 80,
     Noclip = false,
+    AntiFallDamage = false, -- NOVO: Anti Fall Damage
 
     -- Spectate
     Spectating = false,
@@ -63,6 +65,7 @@ local Config = {
     -- Client
     ForceDay = false,
     ForceNight = false,
+    CameraFOV = 70, -- NOVO: FOV da visão (câmera)
 
     -- TP Animal
     AnimalTPRarity = "Legendary",
@@ -83,7 +86,7 @@ local State = {
     GodMode = false,
     DayNightConnection = nil,
     FullbrightConnection = nil,
-    XrayPlayerHighlights = {}, -- guarda os highlights vermelhos dos players
+    XrayPlayerHighlights = {},
 }
 
 -- ============================================================
@@ -464,7 +467,7 @@ local function updateESP()
 end
 
 -- ============================================================
--- TP PARA ANIMAL POR RARIDADE (NOVO)
+-- TP PARA ANIMAL POR RARIDADE
 -- ============================================================
 local function getAnimalRarity(name)
     name = name:lower()
@@ -648,7 +651,7 @@ RunService.RenderStepped:Connect(function()
 end)
 
 -- ============================================================
--- DAY / NIGHT + FULLBRIGHT (melhorado)
+-- DAY / NIGHT + FULLBRIGHT
 -- ============================================================
 local function setForceTime(mode)
     if State.DayNightConnection then
@@ -689,7 +692,6 @@ local function setFullbright(state)
             Lighting.ClockTime = 14
         end)
     else
-        -- volta pro padrão aproximado
         Lighting.Brightness = 1
         Lighting.Ambient = Color3.fromRGB(70, 70, 70)
         Lighting.OutdoorAmbient = Color3.fromRGB(70, 70, 70)
@@ -699,7 +701,7 @@ local function setFullbright(state)
 end
 
 -- ============================================================
--- XRAY MELHORADO (vê através das paredes + Highlight vermelho nos players)
+-- XRAY
 -- ============================================================
 local function clearXrayPlayerHighlights()
     for _, hl in pairs(State.XrayPlayerHighlights) do
@@ -711,14 +713,12 @@ end
 local function setXray(state)
     State.Xray = state
 
-    -- Transparência das paredes
     for _, part in ipairs(Workspace:GetDescendants()) do
         if part:IsA("BasePart") and not part.Parent:FindFirstChildOfClass("Humanoid") then
             part.LocalTransparencyModifier = state and 0.75 or 0
         end
     end
 
-    -- Highlights vermelhos nos players
     clearXrayPlayerHighlights()
 
     if state then
@@ -737,7 +737,6 @@ local function setXray(state)
     end
 end
 
--- Atualiza highlights se players entrarem/saírem enquanto Xray estiver ligado
 Players.PlayerAdded:Connect(function(plr)
     if State.Xray then
         plr.CharacterAdded:Connect(function(char)
@@ -762,6 +761,10 @@ end)
 RunService.RenderStepped:Connect(function()
     pcall(function()
         Camera = Workspace.CurrentCamera
+        -- NOVO: mantém o FOV da visão fixo
+        if Camera and Config.CameraFOV then
+            Camera.FieldOfView = Config.CameraFOV
+        end
         if State.FOVCircle and Camera then
             State.FOVCircle.Position = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
             State.FOVCircle.Radius = Config.FOV
@@ -796,7 +799,23 @@ RunService.Heartbeat:Connect(function()
             end
         end
 
+        -- NOVO: Anti Fall Damage
+        if Config.AntiFallDamage and hum then
+            hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+            hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
+            if hum.Health < hum.MaxHealth then
+                hum.Health = hum.MaxHealth
+            end
+        end
+
+        -- NOVO: Fly Seguro (não morre)
         if Config.FlyEnabled and root and hum then
+            hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
+            hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+            if hum.Health < hum.MaxHealth then
+                hum.Health = hum.MaxHealth
+            end
+
             local move = hum.MoveDirection
             if move.Magnitude > 0 then
                 root.Velocity = move * Config.FlySpeed + Vector3.new(0, 3, 0)
@@ -826,7 +845,7 @@ end)
 local Window = Rayfield:CreateWindow({
     Name = "Westbound BEST HUNTER v24",
     LoadingTitle = "Carregando...",
-    LoadingSubtitle = "TP Animal + Fullbright real + Xray",
+    LoadingSubtitle = "TP Animal + Fullbright real + Xray + FOV + AntiFall + FlySeguro",
     Theme = "Default",
     ToggleUIKeybind = Enum.KeyCode.RightControl,
     ConfigurationSaving = { Enabled = false },
@@ -893,9 +912,47 @@ PlayerTab:CreateToggle({ Name = "Speed Hack", CurrentValue = false, Callback = f
 PlayerTab:CreateSlider({ Name = "Velocidade", Range = {16, 60}, Increment = 1, CurrentValue = 60, Callback = function(v) Config.SpeedValue = v end })
 PlayerTab:CreateToggle({ Name = "Jump Power", CurrentValue = false, Callback = function(v) Config.JumpEnabled = v end })
 PlayerTab:CreateSlider({ Name = "Altura do Pulo", Range = {50, 500}, Increment = 10, CurrentValue = 120, Callback = function(v) Config.JumpValue = v end })
-PlayerTab:CreateToggle({ Name = "Voo (Fly)", CurrentValue = false, Callback = function(v) Config.FlyEnabled = v end })
+
+-- NOVO: Fly com proteção ao desligar
+PlayerTab:CreateToggle({
+    Name = "Voo (Fly) - Seguro",
+    CurrentValue = false,
+    Callback = function(v)
+        Config.FlyEnabled = v
+        if not v then
+            -- Ao desligar o fly, garante que não morre ao cair
+            local char = LocalPlayer.Character
+            if char then
+                local hum = char:FindFirstChildOfClass("Humanoid")
+                if hum then
+                    hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+                    hum.Health = hum.MaxHealth
+                end
+            end
+        end
+    end
+})
 PlayerTab:CreateSlider({ Name = "Velocidade do Voo", Range = {20, 300}, Increment = 5, CurrentValue = 80, Callback = function(v) Config.FlySpeed = v end })
 PlayerTab:CreateToggle({ Name = "Noclip", CurrentValue = false, Callback = function(v) Config.Noclip = v end })
+
+-- NOVO: Anti Fall Damage
+PlayerTab:CreateToggle({
+    Name = "Anti Fall Damage (não toma dano de queda)",
+    CurrentValue = false,
+    Callback = function(v)
+        Config.AntiFallDamage = v
+        if v then
+            local char = LocalPlayer.Character
+            if char then
+                local hum = char:FindFirstChildOfClass("Humanoid")
+                if hum then
+                    hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+                    hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
+                end
+            end
+        end
+    end
+})
 
 PlayerTab:CreateSection("Spectate")
 local function getPlayerList()
@@ -972,6 +1029,21 @@ ClientTab:CreateToggle({
 })
 
 ClientTab:CreateSection("Visual Client")
+
+-- NOVO: FOV da Visão
+ClientTab:CreateSlider({
+    Name = "FOV da Visão (Câmera)",
+    Range = {40, 120},
+    Increment = 1,
+    CurrentValue = 70,
+    Callback = function(v)
+        Config.CameraFOV = v
+        if Workspace.CurrentCamera then
+            Workspace.CurrentCamera.FieldOfView = v
+        end
+    end
+})
+
 ClientTab:CreateToggle({
     Name = "Fullbright (real)",
     CurrentValue = false,
@@ -1165,6 +1237,6 @@ end)
 
 Rayfield:Notify({
     Title = "BEST HUNTER v24",
-    Content = "TP Animal por raridade • Fullbright real • Xray + Highlight vermelho",
+    Content = "TP Animal • Fullbright • Xray • FOV Visão • AntiFall • Fly Seguro",
     Duration = 7,
 })
