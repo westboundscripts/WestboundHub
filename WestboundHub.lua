@@ -1,10 +1,11 @@
 -- ============================================================
--- WESTBOUND TITAN HUB v39 | BEST HUNTER EDITION
--- + FIX: Montar em cavalo (noclip + force-unsit + botão forçado)
--- + FIX: Reset manual morre de verdade (ManualReset flag)
--- + Aimbot v38 | TeamCheck Universal | MyTeam Override
+-- WESTBOUND TITAN HUB v40 | BEST HUNTER EDITION
+-- + FIX: Cavalo (não desmonta + velocity clamp só fora de Seat)
+-- + FIX: Reset morre de verdade (ManualReset + dead check no Anti Input)
+-- + Aimbot SIMPLIFICADO (sem filtro - só TeamCheck + Blacklist)
+-- + Tudo em 1 função: shouldAimAt(model, plr, isAnimal)
 -- + Safe Teleport v35 | TP Animal v35 | AntiFall v31
--- + Best Best ANTI KICK | Anti Input | SEM Bang | SEM Spectate
+-- + Best Best ANTI KICK | Anti Input
 -- Tecla do Menu: CTRL DIREITO
 -- ============================================================
 
@@ -30,15 +31,15 @@ local Config = {
     FOV = 350,
     MaxDistance = 300,
     Smoothness = 1,
-    TeamCheck = true,
-    MyTeam = "Auto",
-    AimTeamFilter = "All",
+    TeamCheck = true,          -- sempre ON por padrão
+    MyTeam = "Auto",           -- Auto | Cowboy | Outlaw
     AimbotSpecificAnimal = "All",
     AimbotPriority = "Closest",
     AimbotSearchMode = "Nearest",
     ClosePriority = true,
     ClosePriorityDistance = 50,
     HysteresisEnabled = false,
+    Blacklist = {},            -- nomes de players para NUNCA mirar
 
     ESPPlayers = false,
     ESPAnimals = false,
@@ -92,7 +93,7 @@ local State = {
     LastTeleportTime = 0,
     RespawnRecoveryCount = 0,
     RespawnResetTime = 0,
-    ManualReset = false,   -- v39: permite morrer no reset
+    ManualReset = false,
 }
 
 -- ============================================================
@@ -110,19 +111,23 @@ local function getRoot(model)
     return model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
 end
 
--- v39: detecta se o personagem está perto de algum Seat/VehicleSeat
 local function isNearSeat(char)
     local root = getRoot(char)
     if not root then return false end
     local myPos = root.Position
     for _, obj in ipairs(Workspace:GetDescendants()) do
         if obj:IsA("VehicleSeat") or obj:IsA("Seat") then
-            if (myPos - obj.Position).Magnitude < 15 then
-                return true
-            end
+            if (myPos - obj.Position).Magnitude < 15 then return true end
         end
     end
     return false
+end
+
+local function isSeated(hum)
+    if not hum then return false end
+    if hum.SeatPart then return true end
+    local s = hum:GetState()
+    return s == Enum.HumanoidStateType.Seated
 end
 
 -- ============================================================
@@ -179,11 +184,37 @@ local function getMyTeamType()
     return getTeamType(LocalPlayer)
 end
 
-local function isTeamMate(plr)
-    local myTeam = getMyTeamType()
-    local theirTeam = getTeamType(plr)
-    if myTeam == "Neutral" or theirTeam == "Neutral" then return false end
-    return myTeam == theirTeam
+-- ============================================================
+-- FUNÇÃO ÚNICA: shouldAimAt
+-- Centraliza TODA a lógica de filtragem do aimbot
+-- ============================================================
+local function shouldAimAt(model, plr, isAnimal)
+    if not isAlive(model) then return false end
+
+    if isAnimal then
+        if Config.AimbotSpecificAnimal ~= "All" then
+            if not string.find(model.Name, Config.AimbotSpecificAnimal) then return false end
+        end
+        return true
+    end
+
+    if not plr then return false end
+
+    -- Blacklist (sempre)
+    for _, blackName in ipairs(Config.Blacklist) do
+        if blackName == plr.Name then return false end
+    end
+
+    -- TeamCheck (sempre se ativo)
+    if Config.TeamCheck then
+        local myTeam = getMyTeamType()
+        local theirTeam = getTeamType(plr)
+        if myTeam ~= "Neutral" and theirTeam == myTeam then
+            return false
+        end
+    end
+
+    return true
 end
 
 -- ============================================================
@@ -202,7 +233,7 @@ local function isAnimalName(name)
 end
 
 -- ============================================================
--- HARD PROTECTION v39
+-- HARD PROTECTION
 -- ============================================================
 local HardProtect = {
     Enabled = false,
@@ -228,10 +259,7 @@ end
 local function hookDeathAndHealth(hum)
     if not hum then return end
     local diedConn = hum.Died:Connect(function()
-        -- v39: se for reset manual, deixa morrer
-        if State.ManualReset then
-            return
-        end
+        if State.ManualReset then return end
         if Config.AntiFallAll or Config.FlyEnabled or State.Teleporting then
             pcall(function()
                 if hum and hum.Parent then
@@ -244,7 +272,6 @@ local function hookDeathAndHealth(hum)
     table.insert(HardProtect.Connections, diedConn)
 
     local healthConn = hum.HealthChanged:Connect(function(health)
-        -- v39: se for reset manual, deixa morrer
         if State.ManualReset then return end
         if (Config.AntiFallAll or Config.FlyEnabled or State.Teleporting)
            and health < hum.MaxHealth then
@@ -287,7 +314,6 @@ local function installHardProtection()
         if hookfunction and char.BreakJoints then
             HardProtect.OldBreakJoints = char.BreakJoints
             hookfunction(char.BreakJoints, newcclosure(function(self, ...)
-                -- v39: permite BreakJoints do nosso script (checkcaller), bloqueia externo
                 if HardProtect.Enabled and self == LocalPlayer.Character and not checkcaller() and not State.ManualReset then
                     return
                 end
@@ -300,7 +326,6 @@ local function installHardProtection()
             setreadonly(mt, false)
             HardProtect.OldNewIndex = mt.__newindex
             mt.__newindex = newcclosure(function(self, key, value)
-                -- v39: se ManualReset, deixa passar tudo
                 if State.ManualReset then
                     return HardProtect.OldNewIndex(self, key, value)
                 end
@@ -309,7 +334,6 @@ local function installHardProtection()
                    and self:IsA("Humanoid")
                    and isLocalHumanoid(self)
                    and not checkcaller() then
-                    -- v39: permite Health <= 0 (kill/reset)
                     if typeof(value) == "number" and value <= 0 then
                         return HardProtect.OldNewIndex(self, key, value)
                     end
@@ -344,11 +368,11 @@ local function setHardProtection(state)
 end
 
 -- ============================================================
--- ANTI FALL v31 (com fix v39 para não desmontar do cavalo)
+-- ANTI FALL v40 (FIX: não desmonta do cavalo)
 -- ============================================================
 local function enforceFallProtection()
     if not Config.AntiFallAll then return end
-    if State.ManualReset then return end   -- v39: reset manual ignora proteção
+    if State.ManualReset then return end
 
     local char = LocalPlayer.Character
     if not char then return end
@@ -381,12 +405,11 @@ local function enforceFallProtection()
         end
     end)
 
+    -- v40 FIX: só desmonta se PlatformStanding (não Seated!)
     if hum.PlatformStand and not State.Teleporting then
         pcall(function() hum.PlatformStand = false end)
     end
-
-    -- v39 FIX: NÃO desmonta do cavalo (só desmonta se não estiver em Seat)
-    if hum.Sit and not hum.SeatPart then
+    if hum.Sit and not hum.SeatPart and hum:GetState() ~= Enum.HumanoidStateType.Seated then
         pcall(function() hum.Sit = false end)
     end
 
@@ -402,7 +425,8 @@ local function enforceFallProtection()
     local root = char:FindFirstChild("HumanoidRootPart")
     if root and root.Anchored then pcall(function() root.Anchored = false end) end
 
-    if root and not State.Teleporting then
+    -- v40 FIX: velocity clamp só fora de Seat
+    if root and not State.Teleporting and not isSeated(hum) then
         local v = root.Velocity
         if v.Y < -50 then
             root.Velocity = Vector3.new(v.X, -50, v.Z)
@@ -411,7 +435,7 @@ local function enforceFallProtection()
 end
 
 -- ============================================================
--- ANTI INPUT
+-- ANTI INPUT v40 (FIX: ManualReset + dead char não bloqueia)
 -- ============================================================
 local AntiInput = {
     Enabled = false,
@@ -433,6 +457,14 @@ local function installAntiInputHooks()
                    and self.Name == "HumanoidRootPart"
                    and self.Parent == LocalPlayer.Character
                    and not checkcaller() then
+                    -- v40 FIX: reset ou personagem morto → não bloqueia
+                    if State.ManualReset then
+                        return AntiInput.OldNewIndex(self, key, value)
+                    end
+                    local hum = self.Parent:FindFirstChildOfClass("Humanoid")
+                    if hum and hum.Health <= 0 then
+                        return AntiInput.OldNewIndex(self, key, value)
+                    end
                     if typeof(value) == "CFrame" then
                         local dist = (value.Position - self.Position).Magnitude
                         if dist > Config.AntiInputMaxDistance then return end
@@ -450,6 +482,9 @@ local function installAntiInputHooks()
             AntiInput.OldPivotTo = char.PivotTo
             hookfunction(char.PivotTo, newcclosure(function(self, cframe)
                 if AntiInput.Enabled and self == LocalPlayer.Character and not checkcaller() then
+                    if State.ManualReset then return AntiInput.OldPivotTo(self, cframe) end
+                    local hum = self:FindFirstChildOfClass("Humanoid")
+                    if hum and hum.Health <= 0 then return AntiInput.OldPivotTo(self, cframe) end
                     local root = getRoot(self)
                     if root and typeof(cframe) == "CFrame" then
                         local dist = (cframe.Position - root.Position).Magnitude
@@ -596,10 +631,11 @@ local function safeTeleport(targetCFrame, speed, trackFn)
 end
 
 -- ============================================================
--- CHARACTER ADDED RECOVERY
+-- CHARACTER ADDED RECOVERY v40
+-- (FIX: ManualReset só reseta depois do spawn CFrame completar)
 -- ============================================================
 LocalPlayer.CharacterAdded:Connect(function(newChar)
-    -- v39: reset ManualReset ao respawnar
+    task.wait(2)
     State.ManualReset = false
 
     if (tick() - State.RespawnResetTime) > 60 then
@@ -609,17 +645,11 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
 
     if State.LastTeleportPos and (tick() - State.LastTeleportTime) < 30 then
         State.RespawnRecoveryCount = State.RespawnRecoveryCount + 1
-
         if State.RespawnRecoveryCount > 3 then
-            Rayfield:Notify({
-                Title = "⚠ Anti-Cheat",
-                Content = "Anti-cheat agressivo (3 mortes). Desistindo do recovery.",
-                Duration = 5
-            })
+            Rayfield:Notify({Title = "⚠ Anti-Cheat", Content = "Anti-cheat agressivo (3 mortes). Desistindo.", Duration = 5})
             State.LastTeleportPos = nil
             return
         end
-
         task.wait(0.2)
         local root = newChar:FindFirstChild("HumanoidRootPart")
         if root and State.LastTeleportPos then
@@ -627,11 +657,7 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
             pcall(function() root.CFrame = CFrame.new(State.LastTeleportPos) end)
             task.wait(0.3)
             setHardProtection(true)
-            Rayfield:Notify({
-                Title = "🛡 Recovery",
-                Content = "Morto pelo anti-cheat - teleportado de volta! ("..State.RespawnRecoveryCount.."/3)",
-                Duration = 4
-            })
+            Rayfield:Notify({Title = "🛡 Recovery", Content = "Morto pelo anti-cheat - teleportado de volta! ("..State.RespawnRecoveryCount.."/3)", Duration = 4})
         end
     end
 
@@ -739,7 +765,7 @@ local function setBestBestAntiKick(state)
 end
 
 -- ============================================================
--- AIMBOT v38
+-- AIMBOT v40 (simplificado - 1 função shouldAimAt)
 -- ============================================================
 local AimbotState = {
     Target = nil,
@@ -753,31 +779,13 @@ local function getValidTargets(isAnimalTarget)
     if not myRoot or not Camera then return {} end
 
     local center = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
-    local myTeamType = getMyTeamType()
     local candidates = {}
     local searchMode = Config.AimbotSearchMode or "Nearest"
 
     local function evaluate(model, isPlayer, plr)
-        if not isAlive(model) then return end
+        if not shouldAimAt(model, plr, not isPlayer) then return end
         local root = getRoot(model)
         if not root then return end
-
-        if isAnimalTarget and Config.AimbotSpecificAnimal ~= "All" then
-            if not string.find(model.Name, Config.AimbotSpecificAnimal) then return end
-        end
-
-        if isPlayer and plr then
-            local teamType = getTeamType(plr)
-            local filter = Config.AimTeamFilter
-
-            if Config.TeamCheck and myTeamType ~= "Neutral" and teamType == myTeamType then
-                return
-            end
-
-            if filter == "Cowboys" and teamType ~= "Cowboy" then return end
-            if filter == "Outlaws" and teamType ~= "Outlaw" then return end
-            if filter == "Enemies" and myTeamType ~= "Neutral" and teamType == myTeamType then return end
-        end
 
         local worldDist = (myRoot.Position - root.Position).Magnitude
         if worldDist > Config.MaxDistance then return end
@@ -796,12 +804,7 @@ local function getValidTargets(isAnimalTarget)
             end
         end
 
-        table.insert(candidates, {
-            model = model,
-            root = root,
-            worldDist = worldDist,
-            isClose = isClose,
-        })
+        table.insert(candidates, { model = model, root = root, worldDist = worldDist, isClose = isClose })
     end
 
     if isAnimalTarget then
@@ -1140,15 +1143,11 @@ local function teleportToNearestAnimalByRarity(rarity)
             end
         end
         for _, obj in ipairs(Workspace:GetChildren()) do
-            if obj:IsA("Model") and obj ~= LocalPlayer.Character then
-                pcall(checkAnimal, obj)
-            end
+            if obj:IsA("Model") and obj ~= LocalPlayer.Character then pcall(checkAnimal, obj) end
         end
         if not closest then
             for _, obj in ipairs(Workspace:GetDescendants()) do
-                if obj:IsA("Model") and obj ~= LocalPlayer.Character then
-                    pcall(checkAnimal, obj)
-                end
+                if obj:IsA("Model") and obj ~= LocalPlayer.Character then pcall(checkAnimal, obj) end
             end
         end
 
@@ -1162,9 +1161,7 @@ local function teleportToNearestAnimalByRarity(rarity)
             Rayfield:Notify({Title = "TP Animal", Content = "Nenhum animal encontrado (checados: "..checkedCount..")", Duration = 4})
         end
     end)
-    if not ok then
-        Rayfield:Notify({Title = "TP Animal ERRO", Content = tostring(err):sub(1, 100), Duration = 6})
-    end
+    if not ok then Rayfield:Notify({Title = "TP Animal ERRO", Content = tostring(err):sub(1, 100), Duration = 6}) end
 end
 
 -- ============================================================
@@ -1319,14 +1316,12 @@ RunService.Heartbeat:Connect(function()
             hum.JumpPower = Config.JumpValue
         end
 
-        -- v39 FIX: Noclip não bloqueia montar em cavalo
         if Config.Noclip or State.WalkFlinging then
             if not isNearSeat(char) then
                 for _, p in ipairs(char:GetDescendants()) do
                     if p:IsA("BasePart") then p.CanCollide = false end
                 end
             else
-                -- Perto de Seat: restaura colisão para poder montar
                 for _, p in ipairs(char:GetDescendants()) do
                     if p:IsA("BasePart") and p.Name ~= "HumanoidRootPart" then
                         p.CanCollide = true
@@ -1364,9 +1359,9 @@ end)
 -- INTERFACE
 -- ============================================================
 local Window = Rayfield:CreateWindow({
-    Name = "Westbound BEST HUNTER v39",
+    Name = "Westbound BEST HUNTER v40",
     LoadingTitle = "Carregando...",
-    LoadingSubtitle = "FIX: Cavalo + Reset Manual | Aimbot v38",
+    LoadingSubtitle = "Aimbot SIMPLIFICADO | FIX Cavalo | FIX Reset",
     Theme = "Default",
     ToggleUIKeybind = Enum.KeyCode.RightControl,
     ConfigurationSaving = { Enabled = false },
@@ -1376,37 +1371,46 @@ local Window = Rayfield:CreateWindow({
 -- ABA COMBAT
 local CombatTab = Window:CreateTab("Combat", nil)
 CombatTab:CreateSection("Aimbot")
+
 CombatTab:CreateToggle({ Name = "Aimbot Jogadores", CurrentValue = false, Callback = function(v) Config.AimbotPlayers = v end })
 CombatTab:CreateToggle({ Name = "Aimbot Animais", CurrentValue = false, Callback = function(v) Config.AimbotAnimals = v end })
 
-CombatTab:CreateDropdown({
-    Name = "Filtro de Time (Aimbot)",
-    Options = {"All", "Cowboys", "Outlaws", "Enemies"},
-    CurrentOption = "All",
-    Callback = function(v) Config.AimTeamFilter = v end
-})
-
 CombatTab:CreateToggle({
-    Name = "Team Check (não mirar em aliados)",
+    Name = "🚫 Não mirar em aliados (TeamCheck)",
     CurrentValue = true,
     Callback = function(v) Config.TeamCheck = v end
 })
 
 CombatTab:CreateDropdown({
-    Name = "Meu Time (para TeamCheck)",
-    Options = {"Auto", "Cowboy", "Outlaw", "Neutral"},
+    Name = "Meu Time (se detecção falhar)",
+    Options = {"Auto", "Cowboy", "Outlaw"},
     CurrentOption = "Auto",
-    Callback = function(v) Config.MyTeam = v end
+    Callback = function(v)
+        if type(v) == "table" then v = v[1] end
+        Config.MyTeam = v
+    end
 })
 
 CombatTab:CreateDropdown({
     Name = "Filtro Aimbot Animal",
     Options = {"All", "Legendary", "Rare", "Wolf", "Coyote", "Bison", "Bear", "GrizzlyBear", "BlackBear", "Deer", "Fox", "Moose", "Boar", "Rabbit"},
     CurrentOption = "All",
-    Callback = function(v) Config.AimbotSpecificAnimal = v end
+    Callback = function(v)
+        if type(v) == "table" then v = v[1] end
+        Config.AimbotSpecificAnimal = v
+    end
 })
 
-CombatTab:CreateDropdown({ Name = "Modo de Mira", Options = {"Auto-Lock", "Hold"}, CurrentOption = "Auto-Lock", Callback = function(v) Config.AimMode = v end })
+CombatTab:CreateDropdown({
+    Name = "Modo de Mira",
+    Options = {"Auto-Lock", "Hold"},
+    CurrentOption = "Auto-Lock",
+    Callback = function(v)
+        if type(v) == "table" then v = v[1] end
+        Config.AimMode = v
+    end
+})
+
 CombatTab:CreateSlider({ Name = "FOV", Range = {20, 800}, Increment = 10, CurrentValue = 350, Callback = function(v) Config.FOV = v end })
 CombatTab:CreateSlider({ Name = "Suavização", Range = {0.05, 1}, Increment = 0.01, CurrentValue = 1, Callback = function(v) Config.Smoothness = v end })
 CombatTab:CreateSlider({ Name = "Distância Max. Aimbot", Range = {50, 2000}, Increment = 50, CurrentValue = 300, Callback = function(v) Config.MaxDistance = v end })
@@ -1415,14 +1419,20 @@ CombatTab:CreateDropdown({
     Name = "Prioridade (quando ambos ligados)",
     Options = {"Closest", "Players", "Animals"},
     CurrentOption = "Closest",
-    Callback = function(v) Config.AimbotPriority = v end
+    Callback = function(v)
+        if type(v) == "table" then v = v[1] end
+        Config.AimbotPriority = v
+    end
 })
 
 CombatTab:CreateDropdown({
     Name = "Modo de Busca",
     Options = {"Nearest", "FOV", "Front", "360"},
     CurrentOption = "Nearest",
-    Callback = function(v) Config.AimbotSearchMode = v end
+    Callback = function(v)
+        if type(v) == "table" then v = v[1] end
+        Config.AimbotSearchMode = v
+    end
 })
 
 CombatTab:CreateToggle({
@@ -1436,7 +1446,8 @@ CombatTab:CreateSlider({
     Range = {10, 100},
     Increment = 5,
     CurrentValue = 50,
-    Callback = function(v) Config.ClosePriorityDistance = v end
+    Callback = function(v) Config.ClosePriorityDistance = v
+end
 })
 
 CombatTab:CreateToggle({
@@ -1445,17 +1456,72 @@ CombatTab:CreateToggle({
     Callback = function(v) Config.HysteresisEnabled = v end
 })
 
+CombatTab:CreateSection("Blacklist (nunca mirar)")
+
+local function updateBlacklistFromText(text)
+    Config.Blacklist = {}
+    for name in string.gmatch(text, "[^,]+") do
+        local trimmed = string.match(name, "^%s*(.-)%s*$")
+        if trimmed and trimmed ~= "" then
+            table.insert(Config.Blacklist, trimmed)
+        end
+    end
+end
+
+CombatTab:CreateInput({
+    Name = "Blacklist (nomes separados por vírgula)",
+    CurrentValue = "",
+    PlaceholderText = "Player1, Player2, ...",
+    RemoveTextAfterFocusLost = false,
+    Callback = function(text) updateBlacklistFromText(text) end
+})
+
+CombatTab:CreateButton({
+    Name = "🚫 Adicionar jogador mais próximo à Blacklist",
+    Callback = function()
+        local myRoot = getRoot(LocalPlayer.Character)
+        if not myRoot then return end
+        local closest, dist = nil, math.huge
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer and p.Character then
+                local r = getRoot(p.Character)
+                if r then
+                    local d = (myRoot.Position - r.Position).Magnitude
+                    if d < dist then closest = p; dist = d end
+                end
+            end
+        end
+        if closest then
+            table.insert(Config.Blacklist, closest.Name)
+            Rayfield:Notify({Title = "Blacklist", Content = closest.Name.." adicionado ("..math.floor(dist).."m)", Duration = 3})
+        end
+    end
+})
+
+CombatTab:CreateButton({
+    Name = "🗑️ Limpar Blacklist",
+    Callback = function()
+        Config.Blacklist = {}
+        Rayfield:Notify({Title = "Blacklist", Content = "Lista limpa!", Duration = 2})
+    end
+})
+
+CombatTab:CreateSection("Debug")
 CombatTab:CreateButton({
     Name = "🔍 Debug: Ver Times Detectados",
     Callback = function()
-        print("===== TEAM DEBUG v39 =====")
-        print("MyTeam (manual):", Config.MyTeam)
+        print("===== TEAM DEBUG v40 =====")
+        print("MyTeam (config):", Config.MyTeam)
         print("LocalPlayer:", LocalPlayer.Name, "-> raw:", tostring(getRawTeamName(LocalPlayer)), "type:", getMyTeamType())
         for _, p in ipairs(Players:GetPlayers()) do
             if p ~= LocalPlayer then
                 local tt = getTeamType(p)
-                local ally = isTeamMate(p)
-                print(p.Name, "-> raw:", tostring(getRawTeamName(p)), "type:", tt, "ally:", tostring(ally))
+                local shouldAim = shouldAimAt(p.Character, p, false)
+                local blacklisted = false
+                for _, n in ipairs(Config.Blacklist) do
+                    if n == p.Name then blacklisted = true break end
+                end
+                print(p.Name, "-> raw:", tostring(getRawTeamName(p)), "type:", tt, "shouldAim:", tostring(shouldAim), "blacklist:", tostring(blacklisted))
             end
         end
         Rayfield:Notify({Title = "Debug Times", Content = "Abra o F9 pra ver o console!", Duration = 5})
@@ -1465,7 +1531,7 @@ CombatTab:CreateButton({
 -- ABA ESP
 local VisualTab = Window:CreateTab("ESP (Radar)", nil)
 VisualTab:CreateSection("Entidades")
-VisualTab:CreateDropdown({ Name = "Filtro ESP Animal", Options = {"All", "Legendary", "Rare", "Wolf", "Coyote", "Bison", "Bear", "GrizzlyBear", "BlackBear", "Deer", "Fox", "Moose", "Boar", "Rabbit"}, CurrentOption = "All", Callback = function(v) Config.ESPSpecificAnimal = v end })
+VisualTab:CreateDropdown({ Name = "Filtro ESP Animal", Options = {"All", "Legendary", "Rare", "Wolf", "Coyote", "Bison", "Bear", "GrizzlyBear", "BlackBear", "Deer", "Fox", "Moose", "Boar", "Rabbit"}, CurrentOption = "All", Callback = function(v) if type(v) == "table" then v = v[1] end; Config.ESPSpecificAnimal = v end })
 VisualTab:CreateToggle({ Name = "ESP Animais", CurrentValue = false, Callback = function(v) Config.ESPAnimals = v; if not v then task.defer(updateESP) end end })
 VisualTab:CreateToggle({ Name = "ESP Cavalos", CurrentValue = false, Callback = function(v) Config.ESPHorses = v end })
 VisualTab:CreateToggle({ Name = "ESP Baús", CurrentValue = false, Callback = function(v) Config.ESPChests = v end })
@@ -1523,32 +1589,21 @@ PlayerTab:CreateToggle({
                     hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, false)
                 end
             end
-            Rayfield:Notify({Title = "Anti Fall v31", Content = "Velocity clamp + Hooks + Died + HealthChanged. Não desmonta do cavalo.", Duration = 5})
+            Rayfield:Notify({Title = "Anti Fall v40", Content = "Não desmonta mais do cavalo! Anti-ragdoll + Health + Died.", Duration = 5})
         end
     end
 })
 
--- v39: NOVA seção de cavalo
 PlayerTab:CreateSection("🐎 Cavalo")
 PlayerTab:CreateButton({
     Name = "🐎 Montar no cavalo/assento mais próximo (forçado)",
     Callback = function()
         local char = LocalPlayer.Character
-        if not char then
-            Rayfield:Notify({Title = "Montar", Content = "Personagem não encontrado!", Duration = 3})
-            return
-        end
+        if not char then return end
         local hum = char:FindFirstChildOfClass("Humanoid")
         local myRoot = getRoot(char)
-        if not hum or not myRoot then
-            Rayfield:Notify({Title = "Montar", Content = "Humanoid/Root não encontrado!", Duration = 3})
-            return
-        end
-
-        if hum.SeatPart then
-            Rayfield:Notify({Title = "Montar", Content = "Você já está montado!", Duration = 3})
-            return
-        end
+        if not hum or not myRoot then return end
+        if hum.SeatPart then Rayfield:Notify({Title = "Montar", Content = "Você já está montado!", Duration = 3}) return end
 
         local closestSeat, dist = nil, math.huge
         local myPos = myRoot.Position
@@ -1558,45 +1613,28 @@ PlayerTab:CreateButton({
                     local ok, pos = pcall(function() return obj.Position end)
                     if ok and pos then
                         local d = (myPos - pos).Magnitude
-                        if d < dist then
-                            closestSeat = obj
-                            dist = d
-                        end
+                        if d < dist then closestSeat = obj; dist = d end
                     end
                 end
             end
         end
 
         if closestSeat then
-            local ok, err = pcall(function()
-                closestSeat:Sit(hum)
-            end)
+            local ok, err = pcall(function() closestSeat:Sit(hum) end)
             if ok then
-                Rayfield:Notify({
-                    Title = "Montar",
-                    Content = "Tentando montar... ("..math.floor(dist).."m) - "..closestSeat.Name,
-                    Duration = 3
-                })
+                Rayfield:Notify({Title = "Montar", Content = "Tentando montar... ("..math.floor(dist).."m) - "..closestSeat.Name, Duration = 3})
             else
-                Rayfield:Notify({
-                    Title = "Montar",
-                    Content = "Erro: "..tostring(err):sub(1, 60),
-                    Duration = 5
-                })
+                Rayfield:Notify({Title = "Montar", Content = "Erro: "..tostring(err):sub(1, 60), Duration = 5})
             end
         else
-            Rayfield:Notify({
-                Title = "Montar",
-                Content = "Nenhum Seat encontrado.",
-                Duration = 3
-            })
+            Rayfield:Notify({Title = "Montar", Content = "Nenhum Seat encontrado.", Duration = 3})
         end
     end
 })
 
 -- TP para Animal
 PlayerTab:CreateSection("TP para Animal")
-PlayerTab:CreateDropdown({ Name = "Raridade do Animal", Options = {"All", "Legendary", "Rare", "Comum"}, CurrentOption = "Legendary", Callback = function(v) Config.AnimalTPRarity = v end })
+PlayerTab:CreateDropdown({ Name = "Raridade do Animal", Options = {"All", "Legendary", "Rare", "Comum"}, CurrentOption = "Legendary", Callback = function(v) if type(v) == "table" then v = v[1] end; Config.AnimalTPRarity = v end })
 PlayerTab:CreateButton({ Name = "TP no animal mais próximo dessa raridade", Callback = function() teleportToNearestAnimalByRarity(Config.AnimalTPRarity) end })
 PlayerTab:CreateSlider({ Name = "Velocidade do Teleporte", Range = {100, 800}, Increment = 25, CurrentValue = 350, Callback = function(v) Config.TeleportSpeed = v end })
 PlayerTab:CreateButton({ Name = "⏹ Parar Teleporte", Callback = function() stopTeleport(); Rayfield:Notify({Title = "TP", Content = "Parado!", Duration = 2}) end })
@@ -1653,7 +1691,7 @@ CmdTab:CreateButton({
 
 CmdTab:CreateSection("Teleport / Player")
 CmdTab:CreateButton({
-    Name = "Goto (jogador mais próximo - qualquer distância)",
+    Name = "Goto (jogador mais próximo)",
     Callback = function()
         local char = LocalPlayer.Character
         if not char then return end
@@ -1723,7 +1761,7 @@ CmdTab:CreateButton({
 })
 
 CmdTab:CreateButton({
-    Name = "▶ Goto no jogador selecionado (qualquer distância)",
+    Name = "▶ Goto no jogador selecionado",
     Callback = function()
         local targetName = Config.GotoTarget
         if not targetName then Rayfield:Notify({Title = "Goto", Content = "Selecione um jogador!", Duration = 3}) return end
@@ -1747,8 +1785,6 @@ CmdTab:CreateButton({
 CmdTab:CreateButton({ Name = "⏹ Parar Teleporte", Callback = function() stopTeleport(); Rayfield:Notify({Title = "TP", Content = "Parado!", Duration = 2}) end })
 
 CmdTab:CreateSection("Extras")
-
--- v39: Reset Character CORRIGIDO
 CmdTab:CreateButton({
     Name = "💀 Reset Character (morrer de verdade)",
     Callback = function()
@@ -1756,21 +1792,11 @@ CmdTab:CreateButton({
         local char = LocalPlayer.Character
         if char then
             local hum = char:FindFirstChildOfClass("Humanoid")
-            if hum then
-                pcall(function() hum.Health = 0 end)
-            end
-            if not hum or hum.Health > 0 then
-                pcall(function() char:BreakJoints() end)
-            end
+            if hum then pcall(function() hum.Health = 0 end) end
+            if not hum or hum.Health > 0 then pcall(function() char:BreakJoints() end) end
         end
-        Rayfield:Notify({
-            Title = "Reset",
-            Content = "Reset ativado. Você vai morrer e respawnar!",
-            Duration = 3
-        })
-        task.delay(3, function()
-            State.ManualReset = false
-        end)
+        Rayfield:Notify({Title = "Reset", Content = "Reset ativado. Você vai morrer e respawnar!", Duration = 3})
+        task.delay(5, function() State.ManualReset = false end)
     end
 })
 
@@ -1813,7 +1839,7 @@ ExploitTab:CreateToggle({
     Callback = function(v)
         Config.AntiInput = v
         setAntiInput(v)
-        if v then Rayfield:Notify({Title = "Anti Input", Content = "Bloqueia teleportes do jogo.", Duration = 5}) end
+        if v then Rayfield:Notify({Title = "Anti Input", Content = "Bloqueia teleportes. NÃO bloqueia durante reset/respawn.", Duration = 5}) end
     end
 })
 ExploitTab:CreateSlider({ Name = "Distância max. permitida", Range = {10, 200}, Increment = 5, CurrentValue = 50, Callback = function(v) Config.AntiInputMaxDistance = v end })
@@ -1832,7 +1858,7 @@ pcall(function()
 end)
 
 Rayfield:Notify({
-    Title = "BEST HUNTER v39",
-    Content = "FIX Cavalo + FIX Reset Manual + Aimbot v38",
+    Title = "BEST HUNTER v40",
+    Content = "FIX Cavalo • FIX Reset • Aimbot SIMPLIFICADO (só TeamCheck + Blacklist)",
     Duration = 7,
 })
