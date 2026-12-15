@@ -1,8 +1,7 @@
 -- ============================================================
--- WESTBOUND TITAN HUB v37 | BEST HUNTER EDITION
--- + Aimbot v37 (ClosePriority + Hysteresis 15% + sem cooldown)
--- + Team Detection FIX (outlaw ≠ cowboy)
--- + TeamCheck toggle | ClosePriority toggle | ClosePriority slider
+-- WESTBOUND TITAN HUB v38 | BEST HUNTER EDITION
+-- + Aimbot v38 (Nearest mode default, TeamCheck universal, MyTeam override)
+-- + Team Detection FIX (outlaw ≠ cowboy) | ClosePriority universal
 -- + Safe Teleport v35 | TP Animal v35 | AntiFall v31
 -- + Best Best ANTI KICK | Anti Input | SEM Bang | SEM Spectate
 -- Tecla do Menu: CTRL DIREITO
@@ -28,15 +27,17 @@ local Config = {
     AimMode = "Auto-Lock",
     TargetPart = "Head",
     FOV = 350,
-    MaxDistance = 500,
+    MaxDistance = 300,               -- v38: reduzido (300 studs)
     Smoothness = 1,
-    TeamCheck = false,                -- v37: default false (All = all)
+    TeamCheck = true,                -- v38: default ON
+    MyTeam = "Auto",                 -- v38: Auto | Cowboy | Outlaw | Neutral
     AimTeamFilter = "All",
     AimbotSpecificAnimal = "All",
     AimbotPriority = "Closest",
-    AimbotSearchMode = "Front",
-    ClosePriority = true,             -- v37
-    ClosePriorityDistance = 30,       -- v37
+    AimbotSearchMode = "Nearest",    -- v38: default Nearest
+    ClosePriority = true,
+    ClosePriorityDistance = 50,      -- v38: 50 studs
+    HysteresisEnabled = false,       -- v38: OFF by default
 
     ESPPlayers = false,
     ESPAnimals = false,
@@ -108,7 +109,7 @@ local function getRoot(model)
 end
 
 -- ============================================================
--- TEAM DETECTION v37 (FIX: Outlaw ≠ Cowboy)
+-- TEAM DETECTION v38
 -- ============================================================
 local function getRawTeamName(plr)
     if not plr then return nil end
@@ -136,9 +137,7 @@ local function getRawTeamName(plr)
         local parent = char.Parent
         if parent and parent ~= Workspace then
             local pn = parent.Name:lower()
-            if pn:find("cowboy") or pn:find("outlaw") then
-                return parent.Name
-            end
+            if pn:find("cowboy") or pn:find("outlaw") then return parent.Name end
         end
     end
     return nil
@@ -148,7 +147,7 @@ local function getTeamType(plr)
     local name = getRawTeamName(plr)
     if not name then return "Neutral" end
     local n = name:lower()
-    -- v37 FIX: Check OUTLAW primeiro (porque "outlaw" contém "law")
+    -- Outlaw primeiro (porque "outlaw" contém "law")
     if n:find("outlaw") or n:find("outlaws") or n:find("bandido") or n:find("criminal") or n:find("gang") then
         return "Outlaw"
     end
@@ -158,9 +157,17 @@ local function getTeamType(plr)
     return "Neutral"
 end
 
+-- v38: local player team com override manual
+local function getMyTeamType()
+    local manual = Config.MyTeam
+    if manual and manual ~= "Auto" then
+        return manual
+    end
+    return getTeamType(LocalPlayer)
+end
+
 local function isTeamMate(plr)
-    if not Config.TeamCheck then return false end
-    local myTeam = getTeamType(LocalPlayer)
+    local myTeam = getMyTeamType()
     local theirTeam = getTeamType(plr)
     if myTeam == "Neutral" or theirTeam == "Neutral" then return false end
     return myTeam == theirTeam
@@ -222,9 +229,7 @@ local function hookDeathAndHealth(hum)
     local healthConn = hum.HealthChanged:Connect(function(health)
         if (Config.AntiFallAll or Config.FlyEnabled or State.Teleporting)
            and health < hum.MaxHealth then
-            pcall(function()
-                hum.Health = hum.MaxHealth
-            end)
+            pcall(function() hum.Health = hum.MaxHealth end)
         end
     end)
     table.insert(HardProtect.Connections, healthConn)
@@ -278,9 +283,7 @@ local function installHardProtection()
                    and self:IsA("Humanoid")
                    and isLocalHumanoid(self)
                    and not checkcaller() then
-                    if typeof(value) == "number" and value < self.MaxHealth then
-                        return
-                    end
+                    if typeof(value) == "number" and value < self.MaxHealth then return end
                 end
                 return HardProtect.OldNewIndex(self, key, value)
             end)
@@ -696,12 +699,12 @@ local function setBestBestAntiKick(state)
 end
 
 -- ============================================================
--- AIMBOT v37 (ClosePriority + Hysteresis 15% + sem cooldown)
+-- AIMBOT v38 (TeamCheck universal + Nearest mode + Hysteresis opcional)
 -- ============================================================
 local AimbotState = {
     Target = nil,
     TargetRoot = nil,
-    HysteresisFactor = 0.85,  -- v37: 15% (era 25%)
+    HysteresisFactor = 0.85,
 }
 
 local function getValidTargets(isAnimalTarget)
@@ -710,9 +713,9 @@ local function getValidTargets(isAnimalTarget)
     if not myRoot or not Camera then return {} end
 
     local center = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
-    local myTeamType = getTeamType(LocalPlayer)
+    local myTeamType = getMyTeamType()
     local candidates = {}
-    local searchMode = Config.AimbotSearchMode or "Front"
+    local searchMode = Config.AimbotSearchMode or "Nearest"
 
     local function evaluate(model, isPlayer, plr)
         if not isAlive(model) then return end
@@ -726,10 +729,16 @@ local function getValidTargets(isAnimalTarget)
         if isPlayer and plr then
             local teamType = getTeamType(plr)
             local filter = Config.AimTeamFilter
+
+            -- v38: TeamCheck UNIVERSAL - sempre exclui aliado (não depende do filter)
+            if Config.TeamCheck and myTeamType ~= "Neutral" and teamType == myTeamType then
+                return
+            end
+
+            -- Filtro de time (qual time mirar)
             if filter == "Cowboys" and teamType ~= "Cowboy" then return end
             if filter == "Outlaws" and teamType ~= "Outlaw" then return end
             if filter == "Enemies" and myTeamType ~= "Neutral" and teamType == myTeamType then return end
-            if filter == "All" and Config.TeamCheck and myTeamType ~= "Neutral" and teamType == myTeamType then return end
         end
 
         local worldDist = (myRoot.Position - root.Position).Magnitude
@@ -739,8 +748,8 @@ local function getValidTargets(isAnimalTarget)
         local inFront = sp.Z > 0
         local isClose = Config.ClosePriority and worldDist <= Config.ClosePriorityDistance
 
-        -- v37: ClosePriority - players dentro de X studs sempre incluídos
-        if not isClose then
+        -- v38: Nearest mode ignora FOV/Front (só distância importa)
+        if not isClose and searchMode ~= "Nearest" then
             if searchMode == "Front" then
                 if not inFront then return end
             elseif searchMode == "FOV" then
@@ -841,8 +850,8 @@ local function updateAimbot()
 
     local best = candidates[1]
 
-    -- v37: Hysteresis 15% (sem cooldown). Close players ignoram hysteresis.
-    if State.LockedTarget then
+    -- v38: Hysteresis agora é OPCIONAL (Config.HysteresisEnabled)
+    if Config.HysteresisEnabled and State.LockedTarget then
         for _, c in ipairs(candidates) do
             if c.model == State.LockedTarget then
                 if c == best then break end
@@ -850,7 +859,7 @@ local function updateAimbot()
                 if c.isAnimal ~= best.isAnimal and priority ~= "Closest" then
                     shouldSwitch = true
                 elseif best.isClose and not c.isClose then
-                    shouldSwitch = true  -- novo close, atual não-close → troca
+                    shouldSwitch = true
                 elseif best.worldDist < c.worldDist * AimbotState.HysteresisFactor then
                     shouldSwitch = true
                 end
@@ -1309,9 +1318,9 @@ end)
 -- INTERFACE
 -- ============================================================
 local Window = Rayfield:CreateWindow({
-    Name = "Westbound BEST HUNTER v37",
+    Name = "Westbound BEST HUNTER v38",
     LoadingTitle = "Carregando...",
-    LoadingSubtitle = "Aimbot v37 (ClosePriority) | Team Detection FIX",
+    LoadingSubtitle = "Aimbot v38 (Nearest) | TeamCheck Universal | MyTeam Override",
     Theme = "Default",
     ToggleUIKeybind = Enum.KeyCode.RightControl,
     ConfigurationSaving = { Enabled = false },
@@ -1331,11 +1340,18 @@ CombatTab:CreateDropdown({
     Callback = function(v) Config.AimTeamFilter = v end
 })
 
--- v37: toggle de TeamCheck
 CombatTab:CreateToggle({
-    Name = "Team Check (não mirar em aliados)",
-    CurrentValue = false,
+    Name = "Team Check (não mirar em aliados - SEMPRE ativo)",
+    CurrentValue = true,
     Callback = function(v) Config.TeamCheck = v end
+})
+
+-- v38: MyTeam override
+CombatTab:CreateDropdown({
+    Name = "Meu Time (para TeamCheck)",
+    Options = {"Auto", "Cowboy", "Outlaw", "Neutral"},
+    CurrentOption = "Auto",
+    Callback = function(v) Config.MyTeam = v end
 })
 
 CombatTab:CreateDropdown({
@@ -1348,7 +1364,7 @@ CombatTab:CreateDropdown({
 CombatTab:CreateDropdown({ Name = "Modo de Mira", Options = {"Auto-Lock", "Hold"}, CurrentOption = "Auto-Lock", Callback = function(v) Config.AimMode = v end })
 CombatTab:CreateSlider({ Name = "FOV", Range = {20, 800}, Increment = 10, CurrentValue = 350, Callback = function(v) Config.FOV = v end })
 CombatTab:CreateSlider({ Name = "Suavização", Range = {0.05, 1}, Increment = 0.01, CurrentValue = 1, Callback = function(v) Config.Smoothness = v end })
-CombatTab:CreateSlider({ Name = "Distância Max. Aimbot", Range = {100, 2000}, Increment = 50, CurrentValue = 500, Callback = function(v) Config.MaxDistance = v end })
+CombatTab:CreateSlider({ Name = "Distância Max. Aimbot", Range = {50, 2000}, Increment = 50, CurrentValue = 300, Callback = function(v) Config.MaxDistance = v end })
 
 CombatTab:CreateDropdown({
     Name = "Prioridade (quando ambos ligados)",
@@ -1359,14 +1375,13 @@ CombatTab:CreateDropdown({
 
 CombatTab:CreateDropdown({
     Name = "Modo de Busca",
-    Options = {"FOV", "Front", "360"},
-    CurrentOption = "Front",
+    Options = {"Nearest", "FOV", "Front", "360"},
+    CurrentOption = "Nearest",
     Callback = function(v) Config.AimbotSearchMode = v end
 })
 
--- v37: ClosePriority
 CombatTab:CreateToggle({
-    Name = "🎯 Prioridade de Proximidade (sempre pegar o mais perto)",
+    Name = "🎯 Prioridade de Proximidade (mais perto sempre primeiro)",
     CurrentValue = true,
     Callback = function(v) Config.ClosePriority = v end
 })
@@ -1375,18 +1390,27 @@ CombatTab:CreateSlider({
     Name = "Distância da Prioridade (studs)",
     Range = {10, 100},
     Increment = 5,
-    CurrentValue = 30,
+    CurrentValue = 50,
     Callback = function(v) Config.ClosePriorityDistance = v end
+})
+
+CombatTab:CreateToggle({
+    Name = "Hysteresis (evita troca de alvo) - OFF = sempre mais perto",
+    CurrentValue = false,
+    Callback = function(v) Config.HysteresisEnabled = v end
 })
 
 CombatTab:CreateButton({
     Name = "🔍 Debug: Ver Times Detectados",
     Callback = function()
-        print("===== TEAM DEBUG v37 =====")
-        print("LocalPlayer:", LocalPlayer.Name, "-> raw:", tostring(getRawTeamName(LocalPlayer)), "type:", getTeamType(LocalPlayer))
+        print("===== TEAM DEBUG v38 =====")
+        print("MyTeam (manual):", Config.MyTeam)
+        print("LocalPlayer:", LocalPlayer.Name, "-> raw:", tostring(getRawTeamName(LocalPlayer)), "type:", getMyTeamType())
         for _, p in ipairs(Players:GetPlayers()) do
             if p ~= LocalPlayer then
-                print(p.Name, "-> raw:", tostring(getRawTeamName(p)), "type:", getTeamType(p))
+                local tt = getTeamType(p)
+                local ally = isTeamMate(p)
+                print(p.Name, "-> raw:", tostring(getRawTeamName(p)), "type:", tt, "ally:", tostring(ally))
             end
         end
         Rayfield:Notify({Title = "Debug Times", Content = "Abra o F9 pra ver o console!", Duration = 5})
@@ -1671,7 +1695,7 @@ pcall(function()
 end)
 
 Rayfield:Notify({
-    Title = "BEST HUNTER v37",
-    Content = "Aimbot v37 (ClosePriority) • Team Detection FIX (outlaw ≠ cowboy)",
+    Title = "BEST HUNTER v38",
+    Content = "TeamCheck Universal • MyTeam Override • Nearest Mode (sempre o mais perto)",
     Duration = 7,
 })
