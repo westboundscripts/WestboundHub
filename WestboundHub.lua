@@ -1,6 +1,7 @@
 -- ============================================================
--- WESTBOUND TITAN HUB v29 | BEST HUNTER EDITION
--- + Anti Fall (TUDO) | Best Best ANTI KICK | Anti Input | Spectate Fix
+-- WESTBOUND TITAN HUB v30 | BEST HUNTER EDITION
+-- + Anti Fall (TUDO) | Best Best ANTI KICK | Anti Input
+-- + Spectate Fix v30 | Safe Teleport (micro-tween) | TP Animal fix
 -- + Aba "Anti Kicks" | SEM God Mode
 -- Tecla do Menu: CTRL DIREITO
 -- ============================================================
@@ -54,12 +55,12 @@ local Config = {
     FlySpeed = 80,
     Noclip = false,
 
-    -- ANTI FALL (TUDO) - 1 toggle controla tudo
     AntiFallAll = false,
 
-    -- ANTI INPUT
     AntiInput = false,
     AntiInputMaxDistance = 50,
+
+    TeleportSpeed = 250,
 
     Spectating = false,
     SpectateTarget = nil,
@@ -117,7 +118,7 @@ local function getTeamType(plr)
 end
 
 -- ============================================================
--- HARD PROTECTION v29 - Hooks + Died + Retry
+-- HARD PROTECTION v30
 -- ============================================================
 local HardProtect = {
     Enabled = false,
@@ -235,7 +236,7 @@ local function setHardProtection(state)
 end
 
 -- ============================================================
--- ANTI FALL ULTRA + ANTI RAGDOLL (TUDO em 1)
+-- ANTI FALL ULTRA + ANTI RAGDOLL
 -- ============================================================
 local function enforceFallProtection()
     if not Config.AntiFallAll then return end
@@ -276,7 +277,6 @@ local function enforceFallProtection()
         end
     end)
 
-    -- Anti Ragdoll: desfaz ragdoll se entrou
     if hum.PlatformStand then
         pcall(function() hum.PlatformStand = false end)
     end
@@ -297,7 +297,6 @@ local function enforceFallProtection()
         pcall(function() root.Anchored = false end)
     end
 
-    -- Velocity clamp (opcional - mantém o personagem lento no ar)
     if root then
         local v = root.Velocity
         if v.Y < -50 then
@@ -307,7 +306,7 @@ local function enforceFallProtection()
 end
 
 -- ============================================================
--- ANTI INPUT (anti-teleport de anti-cheat)
+-- ANTI INPUT
 -- ============================================================
 local AntiInput = {
     Enabled = false,
@@ -332,7 +331,7 @@ local function installAntiInputHooks()
                     if typeof(value) == "CFrame" then
                         local dist = (value.Position - self.Position).Magnitude
                         if dist > Config.AntiInputMaxDistance then
-                            return -- bloqueia teleporte grande
+                            return
                         end
                     end
                 end
@@ -369,6 +368,63 @@ local function setAntiInput(state)
     if state then
         installAntiInputHooks()
     end
+end
+
+-- ============================================================
+-- SAFE TELEPORT (micro-tween) - burla delta check
+-- ============================================================
+local function safeTeleport(targetCFrame, speed)
+    if not targetCFrame then return false end
+    speed = speed or Config.TeleportSpeed or 250
+    local char = LocalPlayer.Character
+    if not char then return false end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not root then return false end
+
+    local startPos = root.Position
+    local goalPos = targetCFrame.Position
+    local totalDist = (goalPos - startPos).Magnitude
+    if totalDist < 1 then return true end
+
+    local wasAntiFall = Config.AntiFallAll
+    if not wasAntiFall then
+        Config.AntiFallAll = true
+    end
+
+    local elapsed = 0
+    local duration = math.max(totalDist / speed, 0.1)
+    local conn
+    conn = RunService.Heartbeat:Connect(function(dt)
+        pcall(function()
+            if not root or not root.Parent then
+                conn:Disconnect()
+                return
+            end
+            elapsed = elapsed + dt
+            local alpha = math.clamp(elapsed / duration, 0, 1)
+            local newPos = startPos:Lerp(goalPos, alpha)
+            root.CFrame = CFrame.new(newPos, root.CFrame.LookVector)
+            if alpha >= 1 then
+                conn:Disconnect()
+                task.delay(1, function()
+                    if not wasAntiFall then
+                        Config.AntiFallAll = false
+                    end
+                end)
+            end
+        end)
+    end)
+
+    task.delay(5, function()
+        if conn and conn.Connected then
+            conn:Disconnect()
+            if not wasAntiFall then
+                Config.AntiFallAll = false
+            end
+        end
+    end)
+
+    return true
 end
 
 -- ============================================================
@@ -438,10 +494,8 @@ local function toggleBestAntiKick(state)
     end)
 end
 
--- BEST BEST ANTI KICK: ativa todos os 5 de uma vez
 local BestBestAntiKickState = {
     Enabled = false,
-    OldStates = {},
 }
 
 local function setBestBestAntiKick(state)
@@ -735,7 +789,7 @@ local function updateESP()
 end
 
 -- ============================================================
--- TP PARA ANIMAL POR RARIDADE
+-- TP PARA ANIMAL POR RARIDADE (v30 - pcall + safeTeleport)
 -- ============================================================
 local function getAnimalRarity(name)
     name = name:lower()
@@ -749,58 +803,74 @@ local function getAnimalRarity(name)
 end
 
 local function teleportToNearestAnimalByRarity(rarity)
-    local myRoot = getRoot(LocalPlayer.Character)
-    if not myRoot then
-        Rayfield:Notify({Title = "TP Animal", Content = "Personagem não encontrado!", Duration = 3})
-        return
-    end
-
-    local closest, shortest = nil, math.huge
-
-    local function checkAnimal(model)
-        if not isAlive(model) then return end
-        local animalRarity = getAnimalRarity(model.Name)
-        if rarity ~= "All" and animalRarity ~= rarity then return end
-        local root = getRoot(model)
-        if not root then return end
-        local dist = (myRoot.Position - root.Position).Magnitude
-        if dist < shortest then
-            shortest = dist
-            closest = root
+    local ok, err = pcall(function()
+        local char = LocalPlayer.Character
+        if not char then
+            Rayfield:Notify({Title = "TP Animal", Content = "Personagem não encontrado!", Duration = 3})
+            return
         end
-    end
-
-    local animalsFolder = Workspace:FindFirstChild("Animals")
-    if animalsFolder then
-        for _, a in ipairs(animalsFolder:GetChildren()) do
-            checkAnimal(a)
+        local myRoot = char:FindFirstChild("HumanoidRootPart")
+        if not myRoot then
+            Rayfield:Notify({Title = "TP Animal", Content = "HumanoidRootPart não encontrado!", Duration = 3})
+            return
         end
-    end
 
-    for _, obj in ipairs(Workspace:GetChildren()) do
-        if obj:IsA("Model") and obj ~= LocalPlayer.Character then
-            local n = obj.Name
-            if string.find(n, "Wolf") or string.find(n, "Coyote") or string.find(n, "Bison") or
-               string.find(n, "Bear") or string.find(n, "Deer") or string.find(n, "Fox") or
-               string.find(n, "Moose") or string.find(n, "Boar") or string.find(n, "Rabbit") or
-               string.find(n, "Legendary") or string.find(n, "Rare") then
-                checkAnimal(obj)
+        local closest, shortest = nil, math.huge
+
+        local function checkAnimal(model)
+            if not isAlive(model) then return end
+            local animalRarity = getAnimalRarity(model.Name)
+            if rarity ~= "All" and animalRarity ~= rarity then return end
+            local root = getRoot(model)
+            if not root or not root.Parent then return end
+            local dist = (myRoot.Position - root.Position).Magnitude
+            if dist < shortest then
+                shortest = dist
+                closest = root
             end
         end
-    end
 
-    if closest then
-        myRoot.CFrame = closest.CFrame + Vector3.new(0, 5, 0)
+        local animalsFolder = Workspace:FindFirstChild("Animals")
+        if animalsFolder then
+            for _, a in ipairs(animalsFolder:GetChildren()) do
+                pcall(checkAnimal, a)
+            end
+        end
+
+        for _, obj in ipairs(Workspace:GetChildren()) do
+            if obj:IsA("Model") and obj ~= LocalPlayer.Character then
+                local n = obj.Name
+                if string.find(n, "Wolf") or string.find(n, "Coyote") or string.find(n, "Bison") or
+                   string.find(n, "Bear") or string.find(n, "Deer") or string.find(n, "Fox") or
+                   string.find(n, "Moose") or string.find(n, "Boar") or string.find(n, "Rabbit") or
+                   string.find(n, "Legendary") or string.find(n, "Rare") then
+                    pcall(checkAnimal, obj)
+                end
+            end
+        end
+
+        if closest and closest.Parent then
+            local targetCFrame = closest.CFrame + Vector3.new(0, 5, 0)
+            safeTeleport(targetCFrame, Config.TeleportSpeed)
+            Rayfield:Notify({
+                Title = "TP Animal",
+                Content = "Teleportando suave... Distância: "..math.floor(shortest).."m",
+                Duration = 4
+            })
+        else
+            Rayfield:Notify({
+                Title = "TP Animal",
+                Content = "Nenhum animal da raridade \""..rarity.."\" encontrado.",
+                Duration = 4
+            })
+        end
+    end)
+
+    if not ok then
         Rayfield:Notify({
-            Title = "TP Animal",
-            Content = "Teleportado! Distância: "..math.floor(shortest).."m",
-            Duration = 4
-        })
-    else
-        Rayfield:Notify({
-            Title = "TP Animal",
-            Content = "Nenhum animal da raridade \""..rarity.."\" encontrado próximo.",
-            Duration = 4
+            Title = "TP Animal ERRO",
+            Content = tostring(err):sub(1, 80),
+            Duration = 6
         })
     end
 end
@@ -875,79 +945,45 @@ local function stopBang()
 end
 
 -- ============================================================
--- SPECTATE FIX v29 - CameraType.Scriptable + BindToRenderStep
+-- SPECTATE FIX v30
+-- Sem hook de CameraType, prioridade Last, Scriptable forçado
 -- ============================================================
 local Spectate = {
     Active = false,
     Target = nil,
-    TargetName = nil,
-    BindName = "WestboundSpectateFix",
+    BindName = "WestboundSpectateFix30",
     OriginalCameraType = nil,
     OriginalCameraSubject = nil,
-    CameraTypeHookInstalled = false,
-    OldNewIndex = nil,
 }
 
 local function stopSpectate()
     Spectate.Active = false
     Spectate.Target = nil
-    Spectate.TargetName = nil
-
     pcall(function()
         RunService:UnbindFromRenderStep(Spectate.BindName)
     end)
-
     if Spectate.OriginalCameraType then
         pcall(function() Camera.CameraType = Spectate.OriginalCameraType end)
     end
     if Spectate.OriginalCameraSubject then
         pcall(function() Camera.CameraSubject = Spectate.OriginalCameraSubject end)
     end
-
     Config.Spectating = false
     Config.SpectateTarget = nil
 end
 
-local function installCameraTypeHook()
-    if Spectate.CameraTypeHookInstalled then return end
-    pcall(function()
-        local mt = getrawmetatable(game)
-        if mt and not Spectate.OldNewIndex then
-            setreadonly(mt, false)
-            Spectate.OldNewIndex = mt.__newindex
-            mt.__newindex = newcclosure(function(self, key, value)
-                if Spectate.Active
-                   and self == Camera
-                   and key == "CameraType"
-                   and not checkcaller() then
-                    return
-                end
-                return Spectate.OldNewIndex(self, key, value)
-            end)
-            setreadonly(mt, true)
-            Spectate.CameraTypeHookInstalled = true
-        end
-    end)
-end
-
 local function startSpectate(plr)
     if not plr or plr == LocalPlayer or not plr.Parent then return end
-
     stopSpectate()
-
     Spectate.Active = true
     Spectate.Target = plr
-    Spectate.TargetName = plr.Name
     Spectate.OriginalCameraType = Camera.CameraType
     Spectate.OriginalCameraSubject = Camera.CameraSubject
     Config.Spectating = true
     Config.SpectateTarget = plr
 
-    installCameraTypeHook()
-
-    -- Bind com prioridade ACIMA da câmera do jogo
     pcall(function()
-        RunService:BindToRenderStep(Spectate.BindName, Enum.RenderPriority.Camera.Value + 1, function(dt)
+        RunService:BindToRenderStep(Spectate.BindName, Enum.RenderPriority.Last.Value, function(dt)
             pcall(function()
                 if not Spectate.Active then return end
                 local target = Spectate.Target
@@ -959,7 +995,6 @@ local function startSpectate(plr)
                 if not tchar then return end
                 local head = tchar:FindFirstChild("Head") or tchar:FindFirstChild("HumanoidRootPart")
                 if not head then return end
-
                 Camera.CameraType = Enum.CameraType.Scriptable
                 local behind = head.CFrame * CFrame.new(0, 2, 8)
                 Camera.CFrame = CFrame.new(behind.Position, head.Position)
@@ -1074,7 +1109,7 @@ Players.PlayerAdded:Connect(function(plr)
 end)
 
 -- ============================================================
--- LOOPS v29
+-- LOOPS v30
 -- ============================================================
 RunService.Stepped:Connect(function()
     pcall(function()
@@ -1156,9 +1191,9 @@ end)
 -- INTERFACE
 -- ============================================================
 local Window = Rayfield:CreateWindow({
-    Name = "Westbound BEST HUNTER v29",
+    Name = "Westbound BEST HUNTER v30",
     LoadingTitle = "Carregando...",
-    LoadingSubtitle = "AntiFall TUDO | Best Best ANTI KICK | Anti Input | Spectate Fix",
+    LoadingSubtitle = "Spectate v30 | Safe Teleport | TP Animal fix",
     Theme = "Default",
     ToggleUIKeybind = Enum.KeyCode.RightControl,
     ConfigurationSaving = { Enabled = false },
@@ -1249,7 +1284,6 @@ PlayerTab:CreateToggle({
 PlayerTab:CreateSlider({ Name = "Velocidade do Voo", Range = {20, 300}, Increment = 5, CurrentValue = 80, Callback = function(v) Config.FlySpeed = v end })
 PlayerTab:CreateToggle({ Name = "Noclip", CurrentValue = false, Callback = function(v) Config.Noclip = v end })
 
--- ANTI FALL (TUDO) - 1 toggle controla tudo
 PlayerTab:CreateToggle({
     Name = "🛡 Anti Fall (TUDO: Fall + Ragdoll + Hooks + Died)",
     CurrentValue = false,
@@ -1280,7 +1314,7 @@ PlayerTab:CreateToggle({
     end
 })
 
--- SPECTATE FIX v29
+-- SPECTATE v30
 PlayerTab:CreateSection("Spectate")
 
 local SpectateState = {
@@ -1435,6 +1469,15 @@ PlayerTab:CreateButton({
         teleportToNearestAnimalByRarity(Config.AnimalTPRarity)
     end
 })
+PlayerTab:CreateSlider({
+    Name = "Velocidade do Teleporte (studs/s)",
+    Range = {100, 600},
+    Increment = 25,
+    CurrentValue = 250,
+    Callback = function(v)
+        Config.TeleportSpeed = v
+    end
+})
 
 -- ABA CLIENT
 local ClientTab = Window:CreateTab("Client", nil)
@@ -1569,23 +1612,37 @@ CmdTab:CreateButton({
 
 CmdTab:CreateSection("Teleport / Player")
 CmdTab:CreateButton({
-    Name = "Goto (jogador mais próximo)",
+    Name = "Goto (teleporte suave - não morre)",
     Callback = function()
-        local closest, dist = nil, math.huge
-        local myRoot = getRoot(LocalPlayer.Character)
+        local char = LocalPlayer.Character
+        if not char then return end
+        local myRoot = char:FindFirstChild("HumanoidRootPart")
         if not myRoot then return end
+
+        local closestRoot, dist = nil, math.huge
         for _, p in ipairs(Players:GetPlayers()) do
             if p ~= LocalPlayer and p.Character then
-                local r = getRoot(p.Character)
+                local r = p.Character:FindFirstChild("HumanoidRootPart")
                 if r then
                     local d = (myRoot.Position - r.Position).Magnitude
-                    if d < dist then closest = r; dist = d end
+                    if d < dist then closestRoot = r; dist = d end
                 end
             end
         end
-        if closest then
-            local myR = getRoot(LocalPlayer.Character)
-            if myR then myR.CFrame = closest.CFrame + Vector3.new(0, 3, 0) end
+
+        if closestRoot then
+            safeTeleport(closestRoot.CFrame + Vector3.new(0, 3, 0), Config.TeleportSpeed)
+            Rayfield:Notify({
+                Title = "Goto",
+                Content = "Teleportando suave... ("..math.floor(dist).."m)",
+                Duration = 3
+            })
+        else
+            Rayfield:Notify({
+                Title = "Goto",
+                Content = "Nenhum jogador próximo.",
+                Duration = 3
+            })
         end
     end
 })
@@ -1682,7 +1739,7 @@ pcall(function()
 end)
 
 Rayfield:Notify({
-    Title = "BEST HUNTER v29",
-    Content = "AntiFall TUDO • Best Best ANTI KICK • Anti Input • Spectate Fix (Scriptable)",
+    Title = "BEST HUNTER v30",
+    Content = "Spectate v30 • Safe Teleport • TP Animal fix • AntiFall TUDO • Best Best ANTI KICK • Anti Input",
     Duration = 7,
 })
