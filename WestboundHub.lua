@@ -2,8 +2,8 @@
 -- CHOCO HUB | Westbound
 -- Key System: Rayfield nativo
 -- + Aimbot simples (TeamCheck)
--- + Montar no Meu Cavalo (Auto-Spawn + Driver Seat FIX)
--- + SEM Blacklist | SEM Debug | SEM prints | SEM emojis
+-- + Montar no Meu Cavalo (Prompt/Remote/Fallback)
+-- + F desmonta | SPACE bloqueado quando montado
 -- Tecla do Menu: CTRL DIREITO
 -- ============================================================
 
@@ -87,6 +87,7 @@ local State = {
     RespawnResetTime = 0,
     ManualReset = false,
     HorseMounted = false,
+    FallbackMounted = false,
 }
 
 -- ============================================================
@@ -317,37 +318,6 @@ local function findHorseTemplate()
     return nil
 end
 
-local function mountOnHorse(horse)
-    if not horse then return false, "Cavalo invalido" end
-    local char = LocalPlayer.Character
-    if not char then return false, "Personagem nao encontrado" end
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    local myRoot = getRoot(char)
-    if not hum or not myRoot then return false, "Humanoid/Root nao encontrado" end
-
-    local seat = getHorseSeat(horse)
-    if not seat then return false, "Cavalo sem Seat" end
-
-    if hum.SeatPart then
-        if hum.SeatPart == seat then
-            return true, "Ja estava no lugar certo ("..seat.Name..")"
-        else
-            pcall(function() hum.Sit = false end)
-            task.wait(0.15)
-        end
-    end
-
-    pcall(function() myRoot.CFrame = seat.CFrame + Vector3.new(0, 3, 0) end)
-    task.wait(0.1)
-
-    local ok = pcall(function() seat:Sit(hum) end)
-    if ok then
-        State.HorseMounted = true
-        return true, "Montado em "..horse.Name.." ("..seat.Name..")"
-    end
-    return false, "Erro ao sentar"
-end
-
 local function spawnHorseNearPlayer()
     local template = findHorseTemplate()
     if not template then return nil end
@@ -376,6 +346,122 @@ local function spawnHorseNearPlayer()
     return clone
 end
 
+-- ============================================================
+-- NOVO: MOUNT VIA SISTEMA DO JOGO (Prompt / Remote / Fallback)
+-- ============================================================
+local function tryProximityPromptMount(horse, hum, seat)
+    -- Tenta todos os ProximityPrompts do cavalo/seat
+    local prompts = {}
+    for _, obj in ipairs(horse:GetDescendants()) do
+        if obj:IsA("ProximityPrompt") then
+            table.insert(prompts, obj)
+        end
+    end
+    if #prompts == 0 then return false end
+
+    for _, prompt in ipairs(prompts) do
+        if prompt.Enabled then
+            local holdTime = math.max(prompt.HoldDuration or 0, 0.05)
+            pcall(function()
+                prompt:InputHoldBegin()
+            end)
+            task.wait(holdTime + 0.1)
+            pcall(function()
+                prompt:InputHoldEnd()
+            end)
+            task.wait(0.5)
+            if hum.SeatPart == seat then
+                return true
+            end
+            -- Se sentou em outro seat do mesmo cavalo, ainda é sucesso
+            if hum.SeatPart and hum.SeatPart:IsDescendantOf(horse) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function tryRemoteMount(horse, hum, seat)
+    local RS = game:GetService("ReplicatedStorage")
+    local patterns = {"mount", "ride", "saddle", "horse", "cavalo", "montar", "sit", "equip"}
+    local candidates = {}
+
+    for _, obj in ipairs(RS:GetDescendants()) do
+        if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
+            local n = obj.Name:lower()
+            for _, p in ipairs(patterns) do
+                if n:find(p) then
+                    table.insert(candidates, obj)
+                    break
+                end
+            end
+        end
+    end
+
+    for _, remote in ipairs(candidates) do
+        pcall(function()
+            if remote:IsA("RemoteEvent") then
+                remote:FireServer(horse)
+            else
+                remote:InvokeServer(horse)
+            end
+        end)
+        task.wait(0.3)
+        if hum.SeatPart == seat then
+            return true, remote.Name
+        end
+        if hum.SeatPart and hum.SeatPart:IsDescendantOf(horse) then
+            return true, remote.Name
+        end
+    end
+    return false
+end
+
+local function mountOnHorse(horse)
+    if not horse then return false, "Cavalo invalido" end
+    local char = LocalPlayer.Character
+    if not char then return false, "Personagem nao encontrado" end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local myRoot = getRoot(char)
+    if not hum or not myRoot then return false, "Humanoid/Root nao encontrado" end
+
+    local seat = getHorseSeat(horse)
+    if not seat then return false, "Cavalo sem Seat" end
+
+    -- Teleporta para perto do seat para o Prompt funcionar
+    pcall(function()
+        myRoot.CFrame = seat.CFrame + Vector3.new(0, 3, 2)
+    end)
+    task.wait(0.15)
+
+    -- Metodo 1: ProximityPrompt (sistema do jogo)
+    if tryProximityPromptMount(horse, hum, seat) then
+        State.HorseMounted = true
+        State.FallbackMounted = false
+        return true, "Montado via Prompt ("..seat.Name..")"
+    end
+
+    -- Metodo 2: RemoteEvent (sistema do jogo)
+    local remoteOk, remoteName = tryRemoteMount(horse, hum, seat)
+    if remoteOk then
+        State.HorseMounted = true
+        State.FallbackMounted = false
+        return true, "Montado via Remote ("..remoteName..")"
+    end
+
+    -- Metodo 3: Fallback Seat:Sit
+    pcall(function() seat:Sit(hum) end)
+    task.wait(0.3)
+    if hum.SeatPart == seat then
+        State.HorseMounted = true
+        State.FallbackMounted = true
+        return true, "Montado via Fallback - use F para desmontar"
+    end
+
+    return false, "Todos os metodos falharam"
+end
+
 local function mountMyHorse()
     local all = findAllHorses()
 
@@ -385,7 +471,7 @@ local function mountMyHorse()
     end
     if owned then
         local ok, msg = mountOnHorse(owned)
-        if ok then return true, "Montado no SEU cavalo: "..msg end
+        if ok then return true, "SEU cavalo: "..msg end
     end
 
     local wild = nil
@@ -394,19 +480,71 @@ local function mountMyHorse()
     end
     if wild then
         local ok, msg = mountOnHorse(wild)
-        if ok then return true, "Montado em cavalo selvagem: "..msg end
+        if ok then return true, "Cavalo selvagem: "..msg end
     end
 
     local spawned = spawnHorseNearPlayer()
     if spawned then
-        task.wait(0.2)
+        task.wait(0.3)
         local ok, msg = mountOnHorse(spawned)
-        if ok then return true, "Cavalo spawnado e montado: "..msg end
-        return false, "Cavalo spawnado mas nao conseguiu montar: "..msg
+        if ok then return true, "Cavalo spawnado: "..msg end
+        return false, "Spawnado mas nao montou: "..msg
     end
 
-    return false, "Nenhum cavalo encontrado e nao foi possivel spawnar"
+    return false, "Nenhum cavalo encontrado"
 end
+
+-- ============================================================
+-- F KEY DISMOUNT + SPACE BLOCK (quando em fallback)
+-- ============================================================
+UserInputService.InputBegan:Connect(function(input, gp)
+    if gp then return end
+
+    -- F para desmontar (sempre que estiver montado)
+    if input.KeyCode == Enum.KeyCode.F then
+        local char = LocalPlayer.Character
+        if char then
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            if hum and hum.SeatPart then
+                pcall(function() hum.Sit = false end)
+                State.HorseMounted = false
+                State.FallbackMounted = false
+            end
+        end
+    end
+
+    -- Bloqueia SPACE quando em fallback (re-senta)
+    if input.KeyCode == Enum.KeyCode.Space and State.FallbackMounted then
+        local char = LocalPlayer.Character
+        if char then
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            if hum and hum.SeatPart then
+                local seat = hum.SeatPart
+                task.defer(function()
+                    task.wait(0.05)
+                    if hum and hum.Health > 0 and seat and seat.Parent and hum.SeatPart == nil then
+                        pcall(function() seat:Sit(hum) end)
+                    end
+                end)
+            end
+        end
+    end
+end)
+
+-- Limpa fallback flag se desmontou por qualquer motivo
+task.spawn(function()
+    while true do
+        task.wait(0.5)
+        local char = LocalPlayer.Character
+        if char then
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            if hum and not hum.SeatPart and State.HorseMounted then
+                State.HorseMounted = false
+                State.FallbackMounted = false
+            end
+        end
+    end
+end)
 
 -- ============================================================
 -- HARD PROTECTION
@@ -841,7 +979,7 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
 end)
 
 -- ============================================================
--- ANTI-KICK
+-- ANTI-KICK (funcoes mantidas, UI simplificada)
 -- ============================================================
 local Hooks = {}
 local function toggleNamecallAntiKick(state)
@@ -1417,7 +1555,7 @@ UserInputService.InputEnded:Connect(function(input)
 end)
 
 -- ============================================================
--- WINDOW COM KEYSYSTEM NATIVO DO RAYFIELD
+-- WINDOW COM KEYSYSTEM NATIVO
 -- ============================================================
 local Window = Rayfield:CreateWindow({
     Name = "Choco Hub",
@@ -1526,7 +1664,7 @@ PlayerTab:CreateButton({
     Name = "Montar no Meu Cavalo",
     Callback = function()
         local ok, msg = mountMyHorse()
-        Rayfield:Notify({Title = "Cavalo", Content = msg, Duration = 5})
+        Rayfield:Notify({Title = "Cavalo", Content = msg, Duration = 6})
     end
 })
 PlayerTab:CreateButton({
@@ -1538,6 +1676,7 @@ PlayerTab:CreateButton({
             if hum then
                 hum.Sit = false
                 State.HorseMounted = false
+                State.FallbackMounted = false
                 Rayfield:Notify({Title = "Cavalo", Content = "Desmontado!", Duration = 3})
             end
         end
@@ -1728,21 +1867,17 @@ CmdTab:CreateButton({ Name = "Copy JobId", Callback = function() if setclipboard
 CmdTab:CreateButton({ Name = "Copy PlaceId", Callback = function() if setclipboard then setclipboard(tostring(game.PlaceId)) end; Rayfield:Notify({Title = "PlaceId", Content = "Copiado!", Duration = 3}) end })
 
 -- ============================================================
--- ABA ANTI KICKS
+-- ABA ANTI KICKS (SIMPLIFICADA)
 -- ============================================================
 local ExploitTab = Window:CreateTab("Anti Kicks", nil)
 ExploitTab:CreateSection("Anti Kicks")
-ExploitTab:CreateToggle({ Name = "Namecall", CurrentValue = false, Callback = function(v) toggleNamecallAntiKick(v) end })
-ExploitTab:CreateToggle({ Name = "LocalPlayer", CurrentValue = false, Callback = function(v) toggleLocalKickAntiKick(v) end })
-ExploitTab:CreateToggle({ Name = "Players Service", CurrentValue = false, Callback = function(v) togglePlayersKickAntiKick(v) end })
-ExploitTab:CreateToggle({ Name = "Metatable Index", CurrentValue = false, Callback = function(v) toggleIndexAntiKick(v) end })
 ExploitTab:CreateToggle({ Name = "Best Anti-Kick", CurrentValue = false, Callback = function(v) toggleBestAntiKick(v) end })
 ExploitTab:CreateToggle({
     Name = "Best Best Anti-Kick",
     CurrentValue = false,
     Callback = function(v)
         setBestBestAntiKick(v)
-        if v then Rayfield:Notify({Title = "Best Best Anti-Kick", Content = "Todos os 5 ativados!", Duration = 4}) end
+        if v then Rayfield:Notify({Title = "Best Best Anti-Kick", Content = "Ativado!", Duration = 4}) end
     end
 })
 
