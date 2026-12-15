@@ -1,8 +1,9 @@
 -- ============================================================
--- WESTBOUND TITAN HUB v27 | BEST HUNTER EDITION
--- + TP Animal | Fullbright | Xray | FOV Visão
--- + Anti Fall AGRESSIVO | Anti Ragdoll | Fly Seguro | Hard Protection
--- + Spectate Fix | Aba "Anti Kicks"
+-- WESTBOUND TITAN HUB v28 | BEST HUNTER EDITION
+-- + Anti Fall ULTRA AGRESSIVO (MaxHealth 1e9 + Died hook + velocity clamp)
+-- + Anti Ragdoll AGRESSIVO (RenderStepped)
+-- + Spectate FIX (múltiplos fallbacks + botão Force)
+-- + Aba "Anti Kicks" | SEM God Mode
 -- Tecla do Menu: CTRL DIREITO
 -- ============================================================
 
@@ -18,10 +19,9 @@ local Camera = Workspace.CurrentCamera
 local Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
 
 -- ============================================================
--- CONFIG
+-- CONFIG (SEM God Mode)
 -- ============================================================
 local Config = {
-    -- Aimbot
     AimbotPlayers = false,
     AimbotAnimals = false,
     AimMode = "Auto-Lock",
@@ -33,7 +33,6 @@ local Config = {
     AimTeamFilter = "All",
     AimbotSpecificAnimal = "All",
 
-    -- ESP
     ESPPlayers = false,
     ESPAnimals = false,
     ESPHorses = false,
@@ -49,7 +48,6 @@ local Config = {
     ESPColorHorse = Color3.fromRGB(200, 100, 255),
     ESPColorChest = Color3.fromRGB(255, 255, 0),
 
-    -- Player
     SpeedEnabled = false,
     SpeedValue = 60,
     JumpEnabled = false,
@@ -57,19 +55,16 @@ local Config = {
     FlyEnabled = false,
     FlySpeed = 80,
     Noclip = false,
-    AntiFallDamage = false,   -- Anti Fall AGRESSIVO
-    AntiRagdoll = false,      -- NOVO v27
+    AntiFallDamage = false,
+    AntiRagdoll = false,
 
-    -- Spectate
     Spectating = false,
     SpectateTarget = nil,
 
-    -- Client
     ForceDay = false,
     ForceNight = false,
     CameraFOV = 70,
 
-    -- TP Animal
     AnimalTPRarity = "Legendary",
 }
 
@@ -82,12 +77,12 @@ local State = {
     BangLoop = nil,
     BangAnim = nil,
     BangTrack = nil,
-    OriginalCameraSubject = nil,
     Fullbright = false,
     Xray = false,
     DayNightConnection = nil,
     FullbrightConnection = nil,
     XrayPlayerHighlights = {},
+    -- SEM GodMode
 }
 
 -- ============================================================
@@ -120,7 +115,7 @@ local function getTeamType(plr)
 end
 
 -- ============================================================
--- HARD PROTECTION v27 - Hooks agressivos
+-- HARD PROTECTION v28 - Hooks com retry automático
 -- ============================================================
 local HardProtect = {
     Enabled = false,
@@ -129,6 +124,7 @@ local HardProtect = {
     OldChangeState = nil,
     OldBreakJoints = nil,
     OldNewIndex = nil,
+    DiedConnections = {},
 }
 
 local function getLocalHumanoid()
@@ -142,6 +138,24 @@ local function isLocalHumanoid(hum)
     return localHum ~= nil and hum == localHum
 end
 
+-- Hook no evento Died: se o humanoid morrer, restaura na hora
+local function hookDiedEvent(hum)
+    if not hum then return end
+    local conn = hum.Died:Connect(function()
+        if Config.AntiFallDamage or Config.FlyEnabled then
+            task.defer(function()
+                pcall(function()
+                    if hum and hum.Parent then
+                        hum.Health = hum.MaxHealth
+                        hum:ChangeState(Enum.HumanoidStateType.Running)
+                    end
+                end)
+            end)
+        end
+    end)
+    table.insert(HardProtect.DiedConnections, conn)
+end
+
 local function installHardProtection()
     if HardProtect.HooksInstalled then return end
     local hum = getLocalHumanoid()
@@ -149,7 +163,6 @@ local function installHardProtection()
     if not hum or not char then return end
 
     pcall(function()
-        -- Hook TakeDamage
         if hookfunction and hum.TakeDamage then
             HardProtect.OldTakeDamage = hum.TakeDamage
             hookfunction(hum.TakeDamage, newcclosure(function(self, amount)
@@ -160,14 +173,14 @@ local function installHardProtection()
             end))
         end
 
-        -- Hook ChangeState
         if hookfunction and hum.ChangeState then
             HardProtect.OldChangeState = hum.ChangeState
             hookfunction(hum.ChangeState, newcclosure(function(self, state)
                 if HardProtect.Enabled and isLocalHumanoid(self) then
                     if state == Enum.HumanoidStateType.Dead
                        or state == Enum.HumanoidStateType.FallingDown
-                       or state == Enum.HumanoidStateType.Ragdoll then
+                       or state == Enum.HumanoidStateType.Ragdoll
+                       or state == Enum.HumanoidStateType.PlatformStanding then
                         return
                     end
                 end
@@ -175,7 +188,6 @@ local function installHardProtection()
             end))
         end
 
-        -- Hook BreakJoints no Character
         if hookfunction and char.BreakJoints then
             HardProtect.OldBreakJoints = char.BreakJoints
             hookfunction(char.BreakJoints, newcclosure(function(self, ...)
@@ -186,17 +198,16 @@ local function installHardProtection()
             end))
         end
 
-        -- Hook __newindex no Health e MaxHealth
         local mt = getrawmetatable(game)
         if mt and not HardProtect.OldNewIndex then
             setreadonly(mt, false)
             HardProtect.OldNewIndex = mt.__newindex
             mt.__newindex = newcclosure(function(self, key, value)
-                if HardProtect.Enabled and (key == "Health" or key == "MaxHealth")
+                if HardProtect.Enabled and key == "Health"
                    and self:IsA("Humanoid")
                    and isLocalHumanoid(self)
                    and not checkcaller() then
-                    if key == "Health" and typeof(value) == "number" and value < self.MaxHealth then
+                    if typeof(value) == "number" and value < self.MaxHealth then
                         return
                     end
                 end
@@ -206,6 +217,7 @@ local function installHardProtection()
         end
 
         HardProtect.HooksInstalled = true
+        hookDiedEvent(hum)
     end)
 end
 
@@ -215,9 +227,125 @@ local function setHardProtection(state)
         installHardProtection()
         local hum = getLocalHumanoid()
         if hum then
+            hum.BreakJointsOnDeath = false
+            hum.RequiresNeck = false
             hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
             hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
             hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
+            hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, false)
+        end
+    end
+end
+
+-- ============================================================
+-- ANTI FALL ULTRA AGRESSIVO v28
+-- 1) MaxHealth = 1e9
+-- 2) Restore em Stepped + RenderStepped + Heartbeat
+-- 3) Clamp de velocidade de queda (evita dano do engine)
+-- 4) Hook Died + TakeDamage + ChangeState + BreakJoints + __newindex
+-- ============================================================
+local function enforceFallProtection()
+    if not Config.AntiFallDamage then return end
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+
+    -- Retry hook install se ainda não instalou
+    if not HardProtect.HooksInstalled then
+        installHardProtection()
+    end
+
+    -- MaxHealth gigante
+    pcall(function()
+        if hum.MaxHealth < 1e9 then
+            hum.MaxHealth = 1e9
+        end
+        if hum.Health < hum.MaxHealth then
+            hum.Health = hum.MaxHealth
+        end
+    end)
+
+    -- Propriedades anti-morte
+    pcall(function()
+        hum.BreakJointsOnDeath = false
+        hum.RequiresNeck = false
+    end)
+
+    -- Bloqueia estados
+    pcall(function()
+        hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, false)
+    end)
+
+    -- Se por algum motivo entrou em Dead, força volta
+    pcall(function()
+        local s = hum:GetState()
+        if s == Enum.HumanoidStateType.Dead then
+            hum:ChangeState(Enum.HumanoidStateType.Running)
+        end
+    end)
+
+    -- Clamp de velocidade de queda: evita que o engine detecte "hard fall"
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if root then
+        local v = root.Velocity
+        if v.Y < -50 then
+            root.Velocity = Vector3.new(v.X, -50, v.Z)
+        end
+    end
+end
+
+-- ============================================================
+-- ANTI RAGDOLL AGRESSIVO v28
+-- Desfaz ragdoll em RenderStepped (mais rápido que Heartbeat)
+-- ============================================================
+local function fixRagdollState()
+    if not Config.AntiRagdoll then return end
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+
+    -- Desativa estados de ragdoll
+    pcall(function()
+        hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, false)
+    end)
+
+    -- Se PlatformStand ou Sit estiverem ativos, desativa
+    if hum.PlatformStand then
+        pcall(function() hum.PlatformStand = false end)
+    end
+    if hum.Sit then
+        pcall(function() hum.Sit = false end)
+    end
+
+    -- Se estiver em ragdoll/fallingdown/platformstanding, força GettingUp
+    pcall(function()
+        local s = hum:GetState()
+        if s == Enum.HumanoidStateType.FallingDown
+           or s == Enum.HumanoidStateType.Ragdoll
+           or s == Enum.HumanoidStateType.PlatformStanding then
+            hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+        end
+    end)
+
+    -- Desancora root se estiver ancorado
+    local root = getRoot(char)
+    if root and root.Anchored then
+        pcall(function() root.Anchored = false end)
+    end
+
+    -- Re-habilita CanCollide nas partes (ragdoll às vezes desativa)
+    for _, p in ipairs(char:GetDescendants()) do
+        if p:IsA("BasePart") and p.Name ~= "HumanoidRootPart" then
+            if p.CanCollide == false and p.Name == "Head" then
+                pcall(function() p.CanCollide = true end)
+            end
         end
     end
 end
@@ -229,79 +357,23 @@ LocalPlayer.CharacterAdded:Connect(function(char)
     HardProtect.OldTakeDamage = nil
     HardProtect.OldChangeState = nil
     HardProtect.OldBreakJoints = nil
+    for _, c in ipairs(HardProtect.DiedConnections) do
+        pcall(function() c:Disconnect() end)
+    end
+    HardProtect.DiedConnections = {}
     if HardProtect.Enabled then
         installHardProtection()
     end
+    if Config.AntiFallDamage then
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            pcall(function()
+                hum.MaxHealth = 1e9
+                hum.Health = 1e9
+            end)
+        end
+    end
 end)
-
--- ============================================================
--- ANTI FALL AGRESSIVO v27
--- MaxHealth gigante + restore em RenderStepped + estados bloqueados
--- ============================================================
-local function enforceFallProtection()
-    if not Config.AntiFallDamage and not Config.FlyEnabled then return end
-    local char = LocalPlayer.Character
-    if not char then return end
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    if not hum then return end
-
-    -- MaxHealth gigante: mesmo dano massivo não mata
-    if hum.MaxHealth < 100000 then
-        pcall(function() hum.MaxHealth = 100000 end)
-    end
-    -- Restaura vida todo frame
-    if hum.Health < hum.MaxHealth then
-        pcall(function() hum.Health = hum.MaxHealth end)
-    end
-
-    -- Bloqueia todos os estados que causam dano/morte
-    hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
-    hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
-    hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
-    hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, false)
-end
-
--- ============================================================
--- ANTI RAGDOLL v27
--- Desfaz ragdoll após queda, deixa o personagem normal
--- ============================================================
-local function fixRagdollState()
-    if not Config.AntiRagdoll then return end
-    local char = LocalPlayer.Character
-    if not char then return end
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    if not hum then return end
-
-    -- Desativa estados de ragdoll
-    hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
-    hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
-    hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, false)
-
-    -- Se PlatformStand estiver ativo, desativa
-    if hum.PlatformStand then
-        pcall(function() hum.PlatformStand = false end)
-    end
-    -- Se estiver sentado (ragdoll às vezes senta), levanta
-    if hum.Sit then
-        pcall(function() hum.Sit = false end)
-    end
-
-    -- Se estiver em ragdoll/fallingdown, força levantar
-    local state = hum:GetState()
-    if state == Enum.HumanoidStateType.FallingDown
-       or state == Enum.HumanoidStateType.Ragdoll
-       or state == Enum.HumanoidStateType.PlatformStanding then
-        pcall(function()
-            hum:ChangeState(Enum.HumanoidStateType.GettingUp)
-        end)
-    end
-
-    -- Garante que o root não está ancorado
-    local root = getRoot(char)
-    if root and root.Anchored then
-        pcall(function() root.Anchored = false end)
-    end
-end
 
 -- ============================================================
 -- ANTI-KICK
@@ -792,7 +864,7 @@ local function stopBang()
 end
 
 -- ============================================================
--- SPECTATE FIX v27
+-- SPECTATE FIX v28 (múltiplos fallbacks + Force button)
 -- ============================================================
 local Spectate = {
     Active = false,
@@ -804,8 +876,8 @@ local Spectate = {
 }
 
 local SpectateState = {
-    SelectedName = nil,
     Dropdown = nil,
+    SelectedName = nil,
 }
 
 local function getHumFromChar(char)
@@ -886,6 +958,35 @@ local function startSpectate(plr)
             end
         end)
     end)
+end
+
+-- Resolve o jogador selecionado de várias fontes
+local function getSelectedSpectatePlayer()
+    -- Fonte 1: nome salvo
+    if SpectateState.SelectedName then
+        local plr = Players:FindFirstChild(SpectateState.SelectedName)
+        if plr and plr ~= LocalPlayer then return plr end
+    end
+    -- Fonte 2: CurrentOption do dropdown (pode ser string ou table)
+    if SpectateState.Dropdown then
+        local co = SpectateState.Dropdown.CurrentOption
+        if type(co) == "string" then
+            local plr = Players:FindFirstChild(co)
+            if plr and plr ~= LocalPlayer then return plr end
+        elseif type(co) == "table" and co[1] then
+            local plr = Players:FindFirstChild(co[1])
+            if plr and plr ~= LocalPlayer then return plr end
+        end
+    end
+    -- Fonte 3: Config.SpectateTarget
+    if Config.SpectateTarget and Config.SpectateTarget.Parent then
+        return Config.SpectateTarget
+    end
+    -- Fonte 4: primeiro outro jogador
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer then return p end
+    end
+    return nil
 end
 
 -- ============================================================
@@ -994,8 +1095,15 @@ Players.PlayerAdded:Connect(function(plr)
 end)
 
 -- ============================================================
--- LOOPS
+-- LOOPS v28 (Anti Fall em 3 eventos + Anti Ragdoll em RenderStepped)
 -- ============================================================
+RunService.Stepped:Connect(function()
+    pcall(function()
+        enforceFallProtection()
+        fixRagdollState()
+    end)
+end)
+
 RunService.RenderStepped:Connect(function()
     pcall(function()
         Camera = Workspace.CurrentCamera
@@ -1009,9 +1117,8 @@ RunService.RenderStepped:Connect(function()
         end
         updateAimbot()
         updateESP()
-
-        -- NOVO v27: Anti Fall agressivo em RenderStepped (mais rápido)
         enforceFallProtection()
+        fixRagdollState()
     end)
 end)
 
@@ -1039,9 +1146,6 @@ RunService.Heartbeat:Connect(function()
             end
         end
 
-        -- NOVO v27: Anti Ragdoll
-        fixRagdollState()
-
         -- Fly
         if Config.FlyEnabled and root and hum then
             if not HardProtect.HooksInstalled then installHardProtection() end
@@ -1058,6 +1162,9 @@ RunService.Heartbeat:Connect(function()
                 root.Velocity = Vector3.new(0, 0, 0)
             end
         end
+
+        enforceFallProtection()
+        fixRagdollState()
     end)
 end)
 
@@ -1074,9 +1181,9 @@ end)
 -- INTERFACE
 -- ============================================================
 local Window = Rayfield:CreateWindow({
-    Name = "Westbound BEST HUNTER v27",
+    Name = "Westbound BEST HUNTER v28",
     LoadingTitle = "Carregando...",
-    LoadingSubtitle = "AntiFall Agressivo + AntiRagdoll + SpectateFix",
+    LoadingSubtitle = "AntiFall ULTRA + AntiRagdoll + SpectateFix | SEM God Mode",
     Theme = "Default",
     ToggleUIKeybind = Enum.KeyCode.RightControl,
     ConfigurationSaving = { Enabled = false },
@@ -1167,9 +1274,9 @@ PlayerTab:CreateToggle({
 PlayerTab:CreateSlider({ Name = "Velocidade do Voo", Range = {20, 300}, Increment = 5, CurrentValue = 80, Callback = function(v) Config.FlySpeed = v end })
 PlayerTab:CreateToggle({ Name = "Noclip", CurrentValue = false, Callback = function(v) Config.Noclip = v end })
 
--- Anti Fall AGRESSIVO v27
+-- Anti Fall ULTRA
 PlayerTab:CreateToggle({
-    Name = "Anti Fall Damage (AGRESSIVO - MaxHealth gigante)",
+    Name = "Anti Fall Damage (ULTRA - MaxHealth 1e9)",
     CurrentValue = false,
     Callback = function(v)
         Config.AntiFallDamage = v
@@ -1179,23 +1286,25 @@ PlayerTab:CreateToggle({
             if char then
                 local hum = char:FindFirstChildOfClass("Humanoid")
                 if hum then
-                    hum.MaxHealth = 100000
-                    hum.Health = 100000
+                    hum.MaxHealth = 1e9
+                    hum.Health = 1e9
+                    hum.BreakJointsOnDeath = false
+                    hum.RequiresNeck = false
                     hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
                     hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
                     hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
                 end
             end
             Rayfield:Notify({
-                Title = "Anti Fall",
-                Content = "MaxHealth = 100000. Você não morre mais por queda!",
-                Duration = 4
+                Title = "Anti Fall ULTRA",
+                Content = "MaxHealth=1e9 • Hooks • Velocity clamp • Died hook. Você não morre mais por queda!",
+                Duration = 5
             })
         end
     end
 })
 
--- Anti Ragdoll v27
+-- Anti Ragdoll AGRESSIVO
 PlayerTab:CreateToggle({
     Name = "Anti Ragdoll (levanta sozinho após queda)",
     CurrentValue = false,
@@ -1204,7 +1313,7 @@ PlayerTab:CreateToggle({
         if v then
             Rayfield:Notify({
                 Title = "Anti Ragdoll",
-                Content = "Personagem levanta sozinho após cair de lugar alto.",
+                Content = "RenderStepped monitor • força GettingUp • desanca root • reseta PlatformStand/Sit.",
                 Duration = 4
             })
         end
@@ -1212,21 +1321,21 @@ PlayerTab:CreateToggle({
 })
 
 PlayerTab:CreateToggle({
-    Name = "🔥 Hard Protection (hooks TakeDamage/ChangeState/Health)",
+    Name = "🔥 Hard Protection (hooks TakeDamage/ChangeState/Health/Died)",
     CurrentValue = false,
     Callback = function(v)
         setHardProtection(v)
         if v then
             Rayfield:Notify({
                 Title = "Hard Protection",
-                Content = "Hooks ativados. Dano externo bloqueado.",
+                Content = "Hooks instalados. Dano externo bloqueado. Died hook ativo.",
                 Duration = 4
             })
         end
     end
 })
 
--- SPECTATE FIX v27
+-- SPECTATE FIX v28
 PlayerTab:CreateSection("Spectate")
 
 local function getSpectateList()
@@ -1246,22 +1355,6 @@ local function refreshSpectateDropdown()
             SpectateState.Dropdown:Refresh(list)
         end
     end)
-    if SpectateState.SelectedName and not Players:FindFirstChild(SpectateState.SelectedName) then
-        SpectateState.SelectedName = list[1]
-    end
-end
-
-local function getSelectedSpectateName()
-    local name = SpectateState.SelectedName
-    if not name and SpectateState.Dropdown then
-        local co = SpectateState.Dropdown.CurrentOption
-        if type(co) == "string" then name = co
-        elseif type(co) == "table" and co[1] then name = co[1] end
-    end
-    if not name and SpectateState.Dropdown then
-        name = SpectateState.Dropdown.CurrentOption
-    end
-    return name
 end
 
 local initialSpectateList = getSpectateList()
@@ -1272,8 +1365,10 @@ SpectateState.Dropdown = PlayerTab:CreateDropdown({
     Options = initialSpectateList,
     CurrentOption = SpectateState.SelectedName,
     Callback = function(v)
-        SpectateState.SelectedName = v
-        local plr = Players:FindFirstChild(v)
+        local name = v
+        if type(v) == "table" then name = v[1] end
+        SpectateState.SelectedName = name
+        local plr = name and Players:FindFirstChild(name)
         if plr and plr ~= LocalPlayer then
             Config.SpectateTarget = plr
             if Spectate.Active then
@@ -1304,14 +1399,35 @@ PlayerTab:CreateButton({
     end
 })
 
+-- BOTÃO FORCE: sempre funciona, não depende do toggle
+PlayerTab:CreateButton({
+    Name = "▶ Forçar Spectate no selecionado",
+    Callback = function()
+        local target = getSelectedSpectatePlayer()
+        if target then
+            startSpectate(target)
+            Rayfield:Notify({
+                Title = "Spectate",
+                Content = "Spectando: "..target.Name,
+                Duration = 3
+            })
+        else
+            Rayfield:Notify({
+                Title = "Spectate",
+                Content = "Nenhum jogador disponível para spectar.",
+                Duration = 3
+            })
+        end
+    end
+})
+
 PlayerTab:CreateToggle({
     Name = "Spectate Player",
     CurrentValue = false,
     Callback = function(v)
         if v then
-            local targetName = getSelectedSpectateName()
-            local target = targetName and Players:FindFirstChild(targetName)
-            if target and target ~= LocalPlayer then
+            local target = getSelectedSpectatePlayer()
+            if target then
                 startSpectate(target)
                 Rayfield:Notify({
                     Title = "Spectate",
@@ -1321,7 +1437,7 @@ PlayerTab:CreateToggle({
             else
                 Rayfield:Notify({
                     Title = "Spectate",
-                    Content = "Selecione um jogador válido primeiro!",
+                    Content = "Nenhum jogador disponível para spectar.",
                     Duration = 3
                 })
             end
@@ -1347,7 +1463,7 @@ PlayerTab:CreateButton({
     end
 })
 
--- ABA CLIENT (God Mode REMOVIDO)
+-- ABA CLIENT (SEM God Mode)
 local ClientTab = Window:CreateTab("Client", nil)
 
 ClientTab:CreateSection("Tempo (só você vê)")
@@ -1537,7 +1653,7 @@ local ExploitTab = Window:CreateTab("Anti Kicks", nil)
 ExploitTab:CreateSection("Anti-Kicks")
 ExploitTab:CreateToggle({ Name = "1. Namecall", CurrentValue = false, Callback = function(v) toggleNamecallAntiKick(v) end })
 ExploitTab:CreateToggle({ Name = "2. LocalPlayer", CurrentValue = false, Callback = function(v) toggleLocalKickAntiKick(v) end })
-ExploitTab:CreateToggle({ Name = "3. Players Service", CurrentValue = false, Callback = function(v) togglePlayersAntiKick(v) end })
+ExploitTab:CreateToggle({ Name = "3. Players Service", CurrentValue = false, Callback = function(v) togglePlayersKickAntiKick(v) end })
 ExploitTab:CreateToggle({ Name = "4. Metatable Index", CurrentValue = false, Callback = function(v) toggleIndexAntiKick(v) end })
 ExploitTab:CreateToggle({ Name = "🔥 5. BEST ANTI-KICK", CurrentValue = false, Callback = function(v) toggleBestAntiKick(v) end })
 
@@ -1555,7 +1671,7 @@ pcall(function()
 end)
 
 Rayfield:Notify({
-    Title = "BEST HUNTER v27",
-    Content = "AntiFall AGRESSIVO • AntiRagdoll • SpectateFix • Aba Anti Kicks",
+    Title = "BEST HUNTER v28",
+    Content = "AntiFall ULTRA • AntiRagdoll • SpectateFix • Aba Anti Kicks • SEM God Mode",
     Duration = 7,
 })
