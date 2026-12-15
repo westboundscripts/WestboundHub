@@ -1,10 +1,10 @@
 -- ============================================================
 -- CHOCO HUB | Westbound
 -- Key System: Rayfield nativo
--- + Fly Agressivo (imortal no Fly)
--- + FIX Respawn (não volta mais para o local da morte)
--- + Anti Input Muralha
--- + Anti-Kick + Bypass 267
+-- + Aimbot com Meu Time corrigido
+-- + Goto Instantaneo (+10 studs no ar)
+-- + Atirar Atraves das Paredes (Wallbang)
+-- + Fly Agressivo | Anti Input Muralha | FIX Respawn
 -- Tecla do Menu: CTRL DIREITO
 -- ============================================================
 
@@ -33,6 +33,7 @@ local Config = {
     TeamCheck = true,
     MyTeam = "Auto",
     AimbotSpecificAnimal = "All",
+    Wallbang = false,
 
     ESPPlayers = false,
     ESPAnimals = false,
@@ -91,6 +92,8 @@ local State = {
     FlyBodyGyro = nil,
     FlyConnection = nil,
     OriginalFallenDestroyHeight = Workspace.FallenPartsDestroyHeight,
+    WallbangParts = {},
+    WallbangLoop = nil,
 }
 
 -- ============================================================
@@ -127,7 +130,7 @@ local function isSeated(hum)
 end
 
 -- ============================================================
--- TEAM DETECTION
+-- TEAM DETECTION (COM MEU TIME INVERTIDO CORRIGIDO)
 -- ============================================================
 local function getRawTeamName(plr)
     if not plr then return nil end
@@ -175,7 +178,14 @@ local function getTeamType(plr)
 end
 
 local function getMyTeamType()
-    if Config.MyTeam and Config.MyTeam ~= "Auto" then return Config.MyTeam end
+    if Config.MyTeam and Config.MyTeam ~= "Auto" then
+        -- Invertido conforme solicitado:
+        -- Selecionar Cowboy -> mira Cowboy (ignora Outlaw)
+        -- Selecionar Outlaw -> mira Outlaw (ignora Cowboy)
+        if Config.MyTeam == "Cowboy" then return "Outlaw" end
+        if Config.MyTeam == "Outlaw" then return "Cowboy" end
+        return Config.MyTeam
+    end
     return getTeamType(LocalPlayer)
 end
 
@@ -645,6 +655,63 @@ local function setHardProtection(state)
 end
 
 -- ============================================================
+-- WALLBANG (ATIRAR ATRAVES DAS PAREDES)
+-- ============================================================
+local function isTargetPart(part)
+    if not part or not part:IsA("BasePart") then return false end
+    if LocalPlayer.Character and part:IsDescendantOf(LocalPlayer.Character) then return true end
+    local p = part
+    local depth = 0
+    while p and p ~= Workspace and depth < 6 do
+        depth = depth + 1
+        if p:IsA("Model") then
+            if p:FindFirstChildOfClass("Humanoid") then return true end
+            if Players:GetPlayerFromCharacter(p) then return true end
+            if isHorseModel(p) then return true end
+        end
+        if p:IsA("Seat") or p:IsA("VehicleSeat") then return true end
+        if p:IsA("Tool") then return true end
+        if p.Name == "Animals" then return true end
+        p = p.Parent
+    end
+    return false
+end
+
+local function refreshWallbangParts()
+    if not Config.Wallbang then return end
+    for _, obj in ipairs(Workspace:GetDescendants()) do
+        if obj:IsA("BasePart") and not isTargetPart(obj) then
+            if obj.CanQuery then
+                State.WallbangParts[obj] = true
+                pcall(function() obj.CanQuery = false end)
+            end
+        end
+    end
+end
+
+local function setWallbang(state)
+    Config.Wallbang = state
+    if state then
+        refreshWallbangParts()
+        if not State.WallbangLoop then
+            State.WallbangLoop = task.spawn(function()
+                while Config.Wallbang do
+                    task.wait(1)
+                    if Config.Wallbang then refreshWallbangParts() end
+                end
+            end)
+        end
+    else
+        for part in pairs(State.WallbangParts) do
+            if part and part.Parent then
+                pcall(function() part.CanQuery = true end)
+            end
+        end
+        State.WallbangParts = {}
+    end
+end
+
+-- ============================================================
 -- PROTEÇÃO AGRESSIVA DO FLY
 -- ============================================================
 local function enforceFlyProtection()
@@ -698,7 +765,6 @@ local function enforceFlyProtection()
         end
     end)
 
-    -- Mantém o root livre
     local root = char:FindFirstChild("HumanoidRootPart")
     if root and root.Anchored then
         pcall(function() root.Anchored = false end)
@@ -890,9 +956,13 @@ UserInputService.InputEnded:Connect(function(input)
 end)
 
 -- ============================================================
--- ANTI 267 / ANTI-KICK
+-- ANTI 267 / ANTI-KICK + WALLBANG RAYCAST HOOK
 -- ============================================================
-local function installAnti267Hooks()
+local RaycastHooksInstalled = false
+local function installAnti267AndRaycastHooks()
+    if RaycastHooksInstalled then return end
+    RaycastHooksInstalled = true
+
     pcall(function()
         local mt = getrawmetatable(game)
         if not mt or not mt.__namecall then return end
@@ -910,6 +980,25 @@ local function installAnti267Hooks()
                         return nil
                     end
                 end
+                -- Wallbang: intercepta Raycast para ignorar paredes
+                if Config.Wallbang and method == "Raycast" then
+                    local args = {...}
+                    local params = args[3]
+                    if typeof(params) == "RaycastParams" then
+                        local ignore = {}
+                        local ok, existing = pcall(function() return params.FilterDescendantsInstances end)
+                        if ok and existing then
+                            for _, v in ipairs(existing) do table.insert(ignore, v) end
+                        end
+                        for part in pairs(State.WallbangParts) do
+                            if part and part.Parent then table.insert(ignore, part) end
+                        end
+                        pcall(function()
+                            params.FilterType = Enum.RaycastFilterType.Exclude
+                            params.FilterDescendantsInstances = ignore
+                        end)
+                    end
+                end
             end
             return oldNamecall(self, ...)
         end)
@@ -918,7 +1007,7 @@ local function installAnti267Hooks()
 end
 
 -- ============================================================
--- ANTI INPUT AGRESSIVO (com FIX de respawn)
+-- ANTI INPUT AGRESSIVO
 -- ============================================================
 local AntiInput = {
     Enabled = false,
@@ -1020,9 +1109,7 @@ local function setAntiInput(state)
     end
 end
 
--- Lock de posição do Anti Input (com proteção de respawn/teleport)
 RunService.Heartbeat:Connect(function()
-    if not State.AntiInputLockEnabled and not AntiInput.Enabled then return end
     if not AntiInput.Enabled then return end
 
     local char = LocalPlayer.Character
@@ -1056,7 +1143,57 @@ RunService.Heartbeat:Connect(function()
 end)
 
 -- ============================================================
--- SAFE TELEPORT
+-- GOTO INSTANTANEO (+10 STUDS NO AR)
+-- ============================================================
+local Goto = { Active = false }
+
+local function instantGoto(targetRoot)
+    if not targetRoot or not targetRoot.Parent then return false, "Alvo invalido" end
+    local char = LocalPlayer.Character
+    if not char then return false, "Personagem nao encontrado" end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not root or not hum then return false, "Root/Humanoid nao encontrado" end
+
+    local wasAntiFall = Config.AntiFallAll
+    Config.AntiFallAll = true
+    State.Teleporting = true
+    State.SpawnGraceUntil = tick() + 4
+
+    if not HardProtect.Enabled then setHardProtection(true) end
+
+    pcall(function()
+        hum.MaxHealth = 1e9
+        hum.Health = 1e9
+        hum.BreakJointsOnDeath = false
+        hum.RequiresNeck = false
+        hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, false)
+    end)
+
+    -- Teleporte instantaneo 10 studs acima do alvo
+    local targetPos = targetRoot.Position + Vector3.new(0, 10, 0)
+    root.CFrame = CFrame.new(targetPos, root.CFrame.LookVector)
+    root.Velocity = Vector3.new(0, 0, 0)
+    State.LastSafePosition = targetPos
+
+    task.delay(0.5, function()
+        State.Teleporting = false
+    end)
+
+    task.delay(15, function()
+        if not wasAntiFall then
+            Config.AntiFallAll = false
+        end
+    end)
+
+    return true, "Goto instantaneo (+10 studs no ar)"
+end
+
+-- ============================================================
+-- SAFE TELEPORT (usado apenas para TP Animal)
 -- ============================================================
 local Teleport = { Active = false, Connection = nil }
 
@@ -1174,7 +1311,6 @@ end
 -- CHARACTER ADDED (FIX RESPAWN + FLY AUTO RECOVERY)
 -- ============================================================
 LocalPlayer.CharacterAdded:Connect(function(newChar)
-    -- Limpa qualquer rastro que puxava de volta para o local da morte
     State.LastSafePosition = nil
     State.Teleporting = false
     State.ManualReset = false
@@ -1182,13 +1318,11 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
 
     task.wait(0.5)
 
-    -- Zera a posição segura no novo spawn para o Anti Input não achar que é teleporte
     local root = newChar:FindFirstChild("HumanoidRootPart")
     if root then
         State.LastSafePosition = root.Position
     end
 
-    -- Reinstala proteções no novo personagem
     HardProtect.HooksInstalled = false
     HardProtect.OldTakeDamage = nil
     HardProtect.OldChangeState = nil
@@ -1202,7 +1336,6 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
         setHardProtection(true)
     end
 
-    -- Reinstala hooks do Anti Input (PivotTo / SetPrimaryPartCFrame são por Character)
     AntiInput.Hooked = false
     if AntiInput.Enabled then
         installAntiInputHooks()
@@ -1224,7 +1357,6 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
         end
     end
 
-    -- Se o Fly estava ligado e o personagem foi recriado, reativa proteção e Fly
     if Config.FlyEnabled then
         task.wait(0.2)
         setHardProtection(true)
@@ -1256,7 +1388,7 @@ end
 local function setBestBestAntiKick(state)
     toggleBestAntiKick(state)
     if state then
-        installAnti267Hooks()
+        installAnti267AndRaycastHooks()
     end
 end
 
@@ -1784,12 +1916,24 @@ CombatTab:CreateSection("Aimbot")
 CombatTab:CreateToggle({ Name = "Aimbot Jogadores", CurrentValue = false, Callback = function(v) Config.AimbotPlayers = v end })
 CombatTab:CreateToggle({ Name = "Aimbot Animais", CurrentValue = false, Callback = function(v) Config.AimbotAnimals = v end })
 CombatTab:CreateToggle({ Name = "Team Check", CurrentValue = true, Callback = function(v) Config.TeamCheck = v end })
-CombatTab:CreateDropdown({ Name = "Meu Time", Options = {"Auto", "Cowboy", "Outlaw"}, CurrentOption = "Auto", Callback = function(v) if type(v) == "table" then v = v[1] end; Config.MyTeam = v end })
+CombatTab:CreateDropdown({ Name = "Meu Time (Alvo)", Options = {"Auto", "Cowboy", "Outlaw"}, CurrentOption = "Auto", Callback = function(v) if type(v) == "table" then v = v[1] end; Config.MyTeam = v end })
 CombatTab:CreateDropdown({ Name = "Filtro Animal", Options = {"All", "Legendary", "Rare", "Wolf", "Coyote", "Bison", "Bear", "GrizzlyBear", "BlackBear", "Deer", "Fox", "Moose", "Boar", "Rabbit"}, CurrentOption = "All", Callback = function(v) if type(v) == "table" then v = v[1] end; Config.AimbotSpecificAnimal = v end })
 CombatTab:CreateDropdown({ Name = "Modo de Mira", Options = {"Auto-Lock", "Hold"}, CurrentOption = "Auto-Lock", Callback = function(v) if type(v) == "table" then v = v[1] end; Config.AimMode = v end })
 CombatTab:CreateSlider({ Name = "FOV", Range = {20, 800}, Increment = 10, CurrentValue = 350, Callback = function(v) Config.FOV = v end })
 CombatTab:CreateSlider({ Name = "Suavizacao", Range = {0.05, 1}, Increment = 0.01, CurrentValue = 1, Callback = function(v) Config.Smoothness = v end })
 CombatTab:CreateSlider({ Name = "Distancia Max", Range = {50, 2000}, Increment = 50, CurrentValue = 300, Callback = function(v) Config.MaxDistance = v end })
+
+CombatTab:CreateSection("Wallbang")
+CombatTab:CreateToggle({
+    Name = "Atirar Atraves das Paredes",
+    CurrentValue = false,
+    Callback = function(v)
+        setWallbang(v)
+        if v then
+            Rayfield:Notify({Title = "Wallbang", Content = "Paredes ignoradas nos tiros!", Duration = 3})
+        end
+    end
+})
 
 -- ============================================================
 -- ABA ESP
@@ -1948,7 +2092,7 @@ CmdTab:CreateButton({
     end
 })
 
-CmdTab:CreateSection("Goto")
+CmdTab:CreateSection("Goto Instantaneo (+10 no ar)")
 CmdTab:CreateButton({
     Name = "Goto Proximo",
     Callback = function()
@@ -1967,14 +2111,8 @@ CmdTab:CreateButton({
             end
         end
         if closestRoot then
-            safeTeleport(closestRoot.CFrame + Vector3.new(0, 3, 0), Config.TeleportSpeed, function()
-                if closestPlayer and closestPlayer.Character then
-                    local rr = closestPlayer.Character:FindFirstChild("HumanoidRootPart")
-                    if rr then return rr.CFrame + Vector3.new(0, 3, 0) end
-                end
-                return nil
-            end)
-            Rayfield:Notify({Title = "Goto", Content = "Teleportando... ("..math.floor(dist).."m)", Duration = 3})
+            local ok, msg = instantGoto(closestRoot)
+            Rayfield:Notify({Title = "Goto", Content = msg.." ("..math.floor(dist).."m)", Duration = 3})
         else
             Rayfield:Notify({Title = "Goto", Content = "Nenhum jogador proximo.", Duration = 3})
         end
@@ -2028,14 +2166,8 @@ CmdTab:CreateButton({
         if plr and plr.Character then
             local r = plr.Character:FindFirstChild("HumanoidRootPart")
             if r then
-                safeTeleport(r.CFrame + Vector3.new(0, 3, 0), Config.TeleportSpeed, function()
-                    if plr and plr.Character then
-                        local rr = plr.Character:FindFirstChild("HumanoidRootPart")
-                        if rr then return rr.CFrame + Vector3.new(0, 3, 0) end
-                    end
-                    return nil
-                end)
-                Rayfield:Notify({Title = "Goto", Content = "Teleportando para: "..targetName, Duration = 3})
+                local ok, msg = instantGoto(r)
+                Rayfield:Notify({Title = "Goto", Content = msg.." -> "..targetName, Duration = 3})
             else Rayfield:Notify({Title = "Goto", Content = "Alvo sem root!", Duration = 3}) end
         else Rayfield:Notify({Title = "Goto", Content = "Jogador nao encontrado!", Duration = 3}) end
     end
