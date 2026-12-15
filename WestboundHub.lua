@@ -1,9 +1,9 @@
 -- ============================================================
--- WESTBOUND TITAN HUB v36 | BEST HUNTER EDITION
--- + Aimbot v36 (re-avalia cada frame + hysteresis + 3 modos de busca)
--- + Team Detection v2 (6 métodos, PT+EN)
--- + Safe Teleport v35 (HardProtect enabled + recovery)
--- + TP Animal v35 (GetDescendants) | AntiFall v31 (velocity clamp)
+-- WESTBOUND TITAN HUB v37 | BEST HUNTER EDITION
+-- + Aimbot v37 (ClosePriority + Hysteresis 15% + sem cooldown)
+-- + Team Detection FIX (outlaw ≠ cowboy)
+-- + TeamCheck toggle | ClosePriority toggle | ClosePriority slider
+-- + Safe Teleport v35 | TP Animal v35 | AntiFall v31
 -- + Best Best ANTI KICK | Anti Input | SEM Bang | SEM Spectate
 -- Tecla do Menu: CTRL DIREITO
 -- ============================================================
@@ -30,11 +30,13 @@ local Config = {
     FOV = 350,
     MaxDistance = 500,
     Smoothness = 1,
-    TeamCheck = true,
+    TeamCheck = false,                -- v37: default false (All = all)
     AimTeamFilter = "All",
     AimbotSpecificAnimal = "All",
-    AimbotPriority = "Closest",   -- "Closest" | "Players" | "Animals"
-    AimbotSearchMode = "Front",   -- "FOV" | "Front" | "360"
+    AimbotPriority = "Closest",
+    AimbotSearchMode = "Front",
+    ClosePriority = true,             -- v37
+    ClosePriorityDistance = 30,       -- v37
 
     ESPPlayers = false,
     ESPAnimals = false,
@@ -106,7 +108,7 @@ local function getRoot(model)
 end
 
 -- ============================================================
--- TEAM DETECTION v2 (6 métodos, PT+EN)
+-- TEAM DETECTION v37 (FIX: Outlaw ≠ Cowboy)
 -- ============================================================
 local function getRawTeamName(plr)
     if not plr then return nil end
@@ -146,11 +148,12 @@ local function getTeamType(plr)
     local name = getRawTeamName(plr)
     if not name then return "Neutral" end
     local n = name:lower()
-    if n:find("cowboy") or n:find("cowboys") or n:find("xerife") or n:find("sheriff") or n:find("law") then
-        return "Cowboy"
-    end
+    -- v37 FIX: Check OUTLAW primeiro (porque "outlaw" contém "law")
     if n:find("outlaw") or n:find("outlaws") or n:find("bandido") or n:find("criminal") or n:find("gang") then
         return "Outlaw"
+    end
+    if n:find("cowboy") or n:find("cowboys") or n:find("xerife") or n:find("sheriff") or n:find("lawman") or n:find("lawmen") then
+        return "Cowboy"
     end
     return "Neutral"
 end
@@ -164,7 +167,7 @@ local function isTeamMate(plr)
 end
 
 -- ============================================================
--- ANIMAL NAME DETECTION (compartilhado entre Aimbot / TP / ESP)
+-- ANIMAL NAME DETECTION
 -- ============================================================
 local function isAnimalName(name)
     if not name then return false end
@@ -179,7 +182,7 @@ local function isAnimalName(name)
 end
 
 -- ============================================================
--- HARD PROTECTION v35
+-- HARD PROTECTION
 -- ============================================================
 local HardProtect = {
     Enabled = false,
@@ -306,7 +309,7 @@ local function setHardProtection(state)
 end
 
 -- ============================================================
--- ANTI FALL v31 (velocity clamp, sem safety net)
+-- ANTI FALL v31
 -- ============================================================
 local function enforceFallProtection()
     if not Config.AntiFallAll then return end
@@ -315,9 +318,7 @@ local function enforceFallProtection()
     local hum = char:FindFirstChildOfClass("Humanoid")
     if not hum then return end
 
-    if not HardProtect.HooksInstalled then
-        installHardProtection()
-    end
+    if not HardProtect.HooksInstalled then installHardProtection() end
 
     pcall(function()
         if hum.MaxHealth < 1e9 then hum.MaxHealth = 1e9 end
@@ -359,9 +360,7 @@ local function enforceFallProtection()
     end)
 
     local root = char:FindFirstChild("HumanoidRootPart")
-    if root and root.Anchored then
-        pcall(function() root.Anchored = false end)
-    end
+    if root and root.Anchored then pcall(function() root.Anchored = false end) end
 
     if root and not State.Teleporting then
         local v = root.Velocity
@@ -396,9 +395,7 @@ local function installAntiInputHooks()
                    and not checkcaller() then
                     if typeof(value) == "CFrame" then
                         local dist = (value.Position - self.Position).Magnitude
-                        if dist > Config.AntiInputMaxDistance then
-                            return
-                        end
+                        if dist > Config.AntiInputMaxDistance then return end
                     end
                 end
                 return AntiInput.OldNewIndex(self, key, value)
@@ -416,9 +413,7 @@ local function installAntiInputHooks()
                     local root = getRoot(self)
                     if root and typeof(cframe) == "CFrame" then
                         local dist = (cframe.Position - root.Position).Magnitude
-                        if dist > Config.AntiInputMaxDistance then
-                            return
-                        end
+                        if dist > Config.AntiInputMaxDistance then return end
                     end
                 end
                 return AntiInput.OldPivotTo(self, cframe)
@@ -437,10 +432,7 @@ end
 -- ============================================================
 -- SAFE TELEPORT v35
 -- ============================================================
-local Teleport = {
-    Active = false,
-    Connection = nil,
-}
+local Teleport = { Active = false, Connection = nil }
 
 local function stopTeleport()
     Teleport.Active = false
@@ -478,9 +470,7 @@ local function safeTeleport(targetCFrame, speed, trackFn)
     State.Teleporting = true
     Teleport.Active = true
 
-    if not HardProtect.Enabled then
-        setHardProtection(true)
-    end
+    if not HardProtect.Enabled then setHardProtection(true) end
 
     State.LastTeleportPos = goalPos
     State.LastTeleportTime = tick()
@@ -526,9 +516,7 @@ local function safeTeleport(targetCFrame, speed, trackFn)
                 pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
                 stopTeleport()
                 task.delay(30, function()
-                    if not wasAntiFall then
-                        Config.AntiFallAll = false
-                    end
+                    if not wasAntiFall then Config.AntiFallAll = false end
                 end)
                 return
             end
@@ -560,9 +548,7 @@ local function safeTeleport(targetCFrame, speed, trackFn)
     task.delay(60, function()
         if Teleport.Active then
             stopTeleport()
-            if not wasAntiFall then
-                Config.AntiFallAll = false
-            end
+            if not wasAntiFall then Config.AntiFallAll = false end
         end
     end)
 
@@ -595,9 +581,7 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
         local root = newChar:FindFirstChild("HumanoidRootPart")
         if root and State.LastTeleportPos then
             task.wait(0.1)
-            pcall(function()
-                root.CFrame = CFrame.new(State.LastTeleportPos)
-            end)
+            pcall(function() root.CFrame = CFrame.new(State.LastTeleportPos) end)
             task.wait(0.3)
             setHardProtection(true)
             Rayfield:Notify({
@@ -618,9 +602,7 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
     end
     HardProtect.Connections = {}
 
-    if HardProtect.Enabled then
-        installHardProtection()
-    end
+    if HardProtect.Enabled then installHardProtection() end
     if Config.AntiFallAll then
         local hum = newChar:FindFirstChildOfClass("Humanoid")
         if hum then
@@ -714,14 +696,12 @@ local function setBestBestAntiKick(state)
 end
 
 -- ============================================================
--- AIMBOT v36 (re-avalia cada frame + hysteresis + search modes)
+-- AIMBOT v37 (ClosePriority + Hysteresis 15% + sem cooldown)
 -- ============================================================
 local AimbotState = {
     Target = nil,
     TargetRoot = nil,
-    LastSwitchTime = 0,
-    HysteresisFactor = 0.75,
-    SwitchCooldown = 0.1,
+    HysteresisFactor = 0.85,  -- v37: 15% (era 25%)
 }
 
 local function getValidTargets(isAnimalTarget)
@@ -757,20 +737,24 @@ local function getValidTargets(isAnimalTarget)
 
         local sp, onScreen = Camera:WorldToViewportPoint(root.Position)
         local inFront = sp.Z > 0
+        local isClose = Config.ClosePriority and worldDist <= Config.ClosePriorityDistance
 
-        if searchMode == "Front" then
-            if not inFront then return end
-        elseif searchMode == "FOV" then
-            if not onScreen then return end
-            local screenDist = (Vector2.new(sp.X, sp.Y) - center).Magnitude
-            if screenDist > Config.FOV then return end
+        -- v37: ClosePriority - players dentro de X studs sempre incluídos
+        if not isClose then
+            if searchMode == "Front" then
+                if not inFront then return end
+            elseif searchMode == "FOV" then
+                if not onScreen then return end
+                local screenDist = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+                if screenDist > Config.FOV then return end
+            end
         end
-        -- "360" aceita qualquer direção
 
         table.insert(candidates, {
             model = model,
             root = root,
             worldDist = worldDist,
+            isClose = isClose,
         })
     end
 
@@ -838,23 +822,26 @@ local function updateAimbot()
     local priority = Config.AimbotPriority or "Closest"
     if priority == "Animals" then
         table.sort(candidates, function(a, b)
+            if a.isClose ~= b.isClose then return a.isClose end
             if a.isAnimal ~= b.isAnimal then return a.isAnimal end
             return a.worldDist < b.worldDist
         end)
     elseif priority == "Players" then
         table.sort(candidates, function(a, b)
+            if a.isClose ~= b.isClose then return a.isClose end
             if a.isAnimal ~= b.isAnimal then return not a.isAnimal end
             return a.worldDist < b.worldDist
         end)
     else
         table.sort(candidates, function(a, b)
+            if a.isClose ~= b.isClose then return a.isClose end
             return a.worldDist < b.worldDist
         end)
     end
 
     local best = candidates[1]
-    local now = tick()
 
+    -- v37: Hysteresis 15% (sem cooldown). Close players ignoram hysteresis.
     if State.LockedTarget then
         for _, c in ipairs(candidates) do
             if c.model == State.LockedTarget then
@@ -862,8 +849,9 @@ local function updateAimbot()
                 local shouldSwitch = false
                 if c.isAnimal ~= best.isAnimal and priority ~= "Closest" then
                     shouldSwitch = true
-                elseif best.worldDist < c.worldDist * AimbotState.HysteresisFactor
-                       and (now - AimbotState.LastSwitchTime) > AimbotState.SwitchCooldown then
+                elseif best.isClose and not c.isClose then
+                    shouldSwitch = true  -- novo close, atual não-close → troca
+                elseif best.worldDist < c.worldDist * AimbotState.HysteresisFactor then
                     shouldSwitch = true
                 end
                 if not shouldSwitch then
@@ -874,9 +862,6 @@ local function updateAimbot()
         end
     end
 
-    if State.LockedTarget ~= best.model then
-        AimbotState.LastSwitchTime = now
-    end
     State.LockedTarget = best.model
     AimbotState.Target = best.model
     AimbotState.TargetRoot = best.root
@@ -1074,7 +1059,7 @@ local function updateESP()
 end
 
 -- ============================================================
--- TP PARA ANIMAL v35
+-- TP PARA ANIMAL
 -- ============================================================
 local function getAnimalRarity(name)
     name = name:lower()
@@ -1086,36 +1071,23 @@ end
 local function teleportToNearestAnimalByRarity(rarity)
     local ok, err = pcall(function()
         local char = LocalPlayer.Character
-        if not char then
-            Rayfield:Notify({Title = "TP Animal", Content = "Personagem não encontrado!", Duration = 3})
-            return
-        end
+        if not char then Rayfield:Notify({Title = "TP Animal", Content = "Personagem não encontrado!", Duration = 3}) return end
         local myRoot = char:FindFirstChild("HumanoidRootPart")
-        if not myRoot then
-            Rayfield:Notify({Title = "TP Animal", Content = "Root não encontrado!", Duration = 3})
-            return
-        end
+        if not myRoot then Rayfield:Notify({Title = "TP Animal", Content = "Root não encontrado!", Duration = 3}) return end
 
         local closest, shortest = nil, math.huge
-        local checkedCount = 0
-        local animalCount = 0
+        local checkedCount, animalCount = 0, 0
 
         local function checkAnimal(model)
             if not model or not model.Parent then return end
             checkedCount = checkedCount + 1
             local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
             if not root or not root.Parent then return end
-
             if not isAnimalName(model.Name) then return end
             animalCount = animalCount + 1
-
             if rarity ~= "All" and getAnimalRarity(model.Name) ~= rarity then return end
-
             local dist = (myRoot.Position - root.Position).Magnitude
-            if dist < shortest then
-                shortest = dist
-                closest = root
-            end
+            if dist < shortest then shortest = dist; closest = root end
         end
 
         local animalsFolder = Workspace:FindFirstChild("Animals")
@@ -1124,13 +1096,11 @@ local function teleportToNearestAnimalByRarity(rarity)
                 if a:IsA("Model") then pcall(checkAnimal, a) end
             end
         end
-
         for _, obj in ipairs(Workspace:GetChildren()) do
             if obj:IsA("Model") and obj ~= LocalPlayer.Character then
                 pcall(checkAnimal, obj)
             end
         end
-
         if not closest then
             for _, obj in ipairs(Workspace:GetDescendants()) do
                 if obj:IsA("Model") and obj ~= LocalPlayer.Character then
@@ -1144,25 +1114,13 @@ local function teleportToNearestAnimalByRarity(rarity)
                 if closest and closest.Parent then return closest.CFrame + Vector3.new(0, 5, 0) end
                 return nil
             end)
-            Rayfield:Notify({
-                Title = "TP Animal",
-                Content = "Teleportando... ("..math.floor(shortest).."m) - "..animalCount.." animais encontrados",
-                Duration = 4
-            })
+            Rayfield:Notify({Title = "TP Animal", Content = "Teleportando... ("..math.floor(shortest).."m) - "..animalCount.." animais", Duration = 4})
         else
-            Rayfield:Notify({
-                Title = "TP Animal",
-                Content = "Nenhum animal encontrado (checados: "..checkedCount..")",
-                Duration = 4
-            })
+            Rayfield:Notify({Title = "TP Animal", Content = "Nenhum animal encontrado (checados: "..checkedCount..")", Duration = 4})
         end
     end)
     if not ok then
-        Rayfield:Notify({
-            Title = "TP Animal ERRO",
-            Content = tostring(err):sub(1, 100),
-            Duration = 6
-        })
+        Rayfield:Notify({Title = "TP Animal ERRO", Content = tostring(err):sub(1, 100), Duration = 6})
     end
 end
 
@@ -1284,7 +1242,7 @@ Players.PlayerAdded:Connect(function(plr)
 end)
 
 -- ============================================================
--- LOOPS v36
+-- LOOPS
 -- ============================================================
 RunService.Stepped:Connect(function()
     pcall(function() enforceFallProtection() end)
@@ -1351,9 +1309,9 @@ end)
 -- INTERFACE
 -- ============================================================
 local Window = Rayfield:CreateWindow({
-    Name = "Westbound BEST HUNTER v36",
+    Name = "Westbound BEST HUNTER v37",
     LoadingTitle = "Carregando...",
-    LoadingSubtitle = "Aimbot v36 (hysteresis + 3 modos) | Team Detection v2",
+    LoadingSubtitle = "Aimbot v37 (ClosePriority) | Team Detection FIX",
     Theme = "Default",
     ToggleUIKeybind = Enum.KeyCode.RightControl,
     ConfigurationSaving = { Enabled = false },
@@ -1371,6 +1329,13 @@ CombatTab:CreateDropdown({
     Options = {"All", "Cowboys", "Outlaws", "Enemies"},
     CurrentOption = "All",
     Callback = function(v) Config.AimTeamFilter = v end
+})
+
+-- v37: toggle de TeamCheck
+CombatTab:CreateToggle({
+    Name = "Team Check (não mirar em aliados)",
+    CurrentValue = false,
+    Callback = function(v) Config.TeamCheck = v end
 })
 
 CombatTab:CreateDropdown({
@@ -1399,17 +1364,32 @@ CombatTab:CreateDropdown({
     Callback = function(v) Config.AimbotSearchMode = v end
 })
 
+-- v37: ClosePriority
+CombatTab:CreateToggle({
+    Name = "🎯 Prioridade de Proximidade (sempre pegar o mais perto)",
+    CurrentValue = true,
+    Callback = function(v) Config.ClosePriority = v end
+})
+
+CombatTab:CreateSlider({
+    Name = "Distância da Prioridade (studs)",
+    Range = {10, 100},
+    Increment = 5,
+    CurrentValue = 30,
+    Callback = function(v) Config.ClosePriorityDistance = v end
+})
+
 CombatTab:CreateButton({
     Name = "🔍 Debug: Ver Times Detectados",
     Callback = function()
-        print("===== TEAM DEBUG =====")
+        print("===== TEAM DEBUG v37 =====")
         print("LocalPlayer:", LocalPlayer.Name, "-> raw:", tostring(getRawTeamName(LocalPlayer)), "type:", getTeamType(LocalPlayer))
         for _, p in ipairs(Players:GetPlayers()) do
             if p ~= LocalPlayer then
                 print(p.Name, "-> raw:", tostring(getRawTeamName(p)), "type:", getTeamType(p))
             end
         end
-        Rayfield:Notify({Title = "Debug Times", Content = "Abra o F9 pra ver o resultado no console!", Duration = 5})
+        Rayfield:Notify({Title = "Debug Times", Content = "Abra o F9 pra ver o console!", Duration = 5})
     end
 })
 
@@ -1474,11 +1454,7 @@ PlayerTab:CreateToggle({
                     hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, false)
                 end
             end
-            Rayfield:Notify({
-                Title = "Anti Fall v31",
-                Content = "Velocity clamp + Hooks + Died + HealthChanged.",
-                Duration = 5
-            })
+            Rayfield:Notify({Title = "Anti Fall v31", Content = "Velocity clamp + Hooks + Died + HealthChanged.", Duration = 5})
         end
     end
 })
@@ -1695,7 +1671,7 @@ pcall(function()
 end)
 
 Rayfield:Notify({
-    Title = "BEST HUNTER v36",
-    Content = "Aimbot v36 • Team Detection v2 • Safe Teleport v35 • TP Animal fix",
+    Title = "BEST HUNTER v37",
+    Content = "Aimbot v37 (ClosePriority) • Team Detection FIX (outlaw ≠ cowboy)",
     Duration = 7,
 })
