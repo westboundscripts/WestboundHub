@@ -1,9 +1,8 @@
 -- ============================================================
--- WESTBOUND TITAN HUB v34 | BEST HUNTER EDITION
--- + Anti Fall v31 (velocity clamp de volta, SEM safety net)
--- + Safe Teleport v33 (trackFn - Goto longe funciona)
--- + Best Best ANTI KICK | Anti Input
--- + Aba "Anti Kicks" | SEM Spectate | SEM God Mode | SEM Bang
+-- WESTBOUND TITAN HUB v35 | BEST HUNTER EDITION
+-- + Anti Fall v31 (velocity clamp) | Best Best ANTI KICK | Anti Input
+-- + Safe Teleport v35 (HardProtect enabled + CharacterAdded recovery)
+-- + TP Animal (GetDescendants fallback) | SEM Bang | SEM Spectate
 -- Tecla do Menu: CTRL DIREITO
 -- ============================================================
 
@@ -57,7 +56,6 @@ local Config = {
     Noclip = false,
 
     AntiFallAll = false,
-
     AntiInput = false,
     AntiInputMaxDistance = 50,
 
@@ -67,7 +65,6 @@ local Config = {
     ForceDay = false,
     ForceNight = false,
     CameraFOV = 70,
-
     AnimalTPRarity = "Legendary",
 }
 
@@ -83,6 +80,10 @@ local State = {
     FullbrightConnection = nil,
     XrayPlayerHighlights = {},
     Teleporting = false,
+    LastTeleportPos = nil,
+    LastTeleportTime = 0,
+    RespawnRecoveryCount = 0,
+    RespawnResetTime = 0,
 }
 
 -- ============================================================
@@ -115,7 +116,7 @@ local function getTeamType(plr)
 end
 
 -- ============================================================
--- HARD PROTECTION v34
+-- HARD PROTECTION v35
 -- ============================================================
 local HardProtect = {
     Enabled = false,
@@ -205,8 +206,10 @@ local function installHardProtection()
         if mt and not HardProtect.OldNewIndex then
             setreadonly(mt, false)
             HardProtect.OldNewIndex = mt.__newindex
+            -- v35 FIX: bloqueia quando HardProtect.Enabled OU AntiFallAll OU Teleporting
             mt.__newindex = newcclosure(function(self, key, value)
-                if HardProtect.Enabled and key == "Health"
+                if (HardProtect.Enabled or Config.AntiFallAll or State.Teleporting)
+                   and key == "Health"
                    and self:IsA("Humanoid")
                    and isLocalHumanoid(self)
                    and not checkcaller() then
@@ -241,7 +244,7 @@ local function setHardProtection(state)
 end
 
 -- ============================================================
--- ANTI FALL v31 (velocity clamp de volta, SEM safety net)
+-- ANTI FALL v31 (velocity clamp, sem safety net)
 -- ============================================================
 local function enforceFallProtection()
     if not Config.AntiFallAll then return end
@@ -255,12 +258,8 @@ local function enforceFallProtection()
     end
 
     pcall(function()
-        if hum.MaxHealth < 1e9 then
-            hum.MaxHealth = 1e9
-        end
-        if hum.Health < hum.MaxHealth then
-            hum.Health = hum.MaxHealth
-        end
+        if hum.MaxHealth < 1e9 then hum.MaxHealth = 1e9 end
+        if hum.Health < hum.MaxHealth then hum.Health = hum.MaxHealth end
     end)
 
     pcall(function()
@@ -302,7 +301,6 @@ local function enforceFallProtection()
         pcall(function() root.Anchored = false end)
     end
 
-    -- v31: Velocity clamp (deixa lento no ar, evita hard fall do engine)
     if root and not State.Teleporting then
         local v = root.Velocity
         if v.Y < -50 then
@@ -371,13 +369,11 @@ end
 
 local function setAntiInput(state)
     AntiInput.Enabled = state
-    if state then
-        installAntiInputHooks()
-    end
+    if state then installAntiInputHooks() end
 end
 
 -- ============================================================
--- SAFE TELEPORT v33 (trackFn - Goto longe funciona)
+-- SAFE TELEPORT v35 (FIX: HardProtect enabled + recovery)
 -- ============================================================
 local Teleport = {
     Active = false,
@@ -420,9 +416,14 @@ local function safeTeleport(targetCFrame, speed, trackFn)
     State.Teleporting = true
     Teleport.Active = true
 
-    if not HardProtect.HooksInstalled then
-        installHardProtection()
+    -- v35 FIX CRÍTICO: Habilita HardProtect (não só instala)
+    if not HardProtect.Enabled then
+        setHardProtection(true)
     end
+
+    -- v35 FIX: Registra última posição de teleporte para recovery
+    State.LastTeleportPos = goalPos
+    State.LastTeleportTime = tick()
 
     pcall(function()
         hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
@@ -450,6 +451,7 @@ local function safeTeleport(targetCFrame, speed, trackFn)
                 local newCF = trackFn()
                 if newCF then
                     goalPos = newCF.Position
+                    State.LastTeleportPos = goalPos
                 end
             end
 
@@ -461,11 +463,10 @@ local function safeTeleport(targetCFrame, speed, trackFn)
             if currentDist <= step then
                 root.CFrame = CFrame.new(goalPos, root.CFrame.LookVector)
                 root.Velocity = Vector3.new(0, 0, 0)
-                pcall(function()
-                    hum:ChangeState(Enum.HumanoidStateType.Running)
-                end)
+                pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
                 stopTeleport()
-                task.delay(10, function()
+                -- v35: proteção estendida para 30s
+                task.delay(30, function()
                     if not wasAntiFall then
                         Config.AntiFallAll = false
                     end
@@ -508,6 +509,78 @@ local function safeTeleport(targetCFrame, speed, trackFn)
 
     return true
 end
+
+-- ============================================================
+-- v35: CHARACTER ADDED RECOVERY
+-- Detecta respawn e teleporta de volta se foi anti-cheat
+-- ============================================================
+LocalPlayer.CharacterAdded:Connect(function(newChar)
+    if (tick() - State.RespawnResetTime) > 60 then
+        State.RespawnRecoveryCount = 0
+        State.RespawnResetTime = tick()
+    end
+
+    if State.LastTeleportPos and (tick() - State.LastTeleportTime) < 30 then
+        State.RespawnRecoveryCount = State.RespawnRecoveryCount + 1
+
+        if State.RespawnRecoveryCount > 3 then
+            Rayfield:Notify({
+                Title = "⚠ Anti-Cheat",
+                Content = "Anti-cheat muito agressivo (3 mortes). Desistindo do recovery.",
+                Duration = 5
+            })
+            State.LastTeleportPos = nil
+            return
+        end
+
+        task.wait(0.2)
+        local root = newChar:FindFirstChild("HumanoidRootPart")
+        if root and State.LastTeleportPos then
+            task.wait(0.1)
+            pcall(function()
+                root.CFrame = CFrame.new(State.LastTeleportPos)
+            end)
+            -- Reativa HardProtect no novo char
+            task.wait(0.3)
+            setHardProtection(true)
+            Rayfield:Notify({
+                Title = "🛡 Recovery",
+                Content = "Morto pelo anti-cheat - teleportado de volta! ("..State.RespawnRecoveryCount.."/3)",
+                Duration = 4
+            })
+        end
+    end
+
+    -- Reinstala hooks no respawn
+    task.wait(0.5)
+    HardProtect.HooksInstalled = false
+    HardProtect.OldTakeDamage = nil
+    HardProtect.OldChangeState = nil
+    HardProtect.OldBreakJoints = nil
+    for _, c in ipairs(HardProtect.Connections) do
+        pcall(function() c:Disconnect() end)
+    end
+    HardProtect.Connections = {}
+
+    if HardProtect.Enabled then
+        installHardProtection()
+    end
+    if Config.AntiFallAll then
+        local hum = newChar:FindFirstChildOfClass("Humanoid")
+        if hum then
+            pcall(function()
+                hum.MaxHealth = 1e9
+                hum.Health = 1e9
+                hum.BreakJointsOnDeath = false
+                hum.RequiresNeck = false
+                hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+                hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
+                hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
+                hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, false)
+            end)
+        end
+    end
+end)
 
 -- ============================================================
 -- ANTI-KICK
@@ -804,7 +877,9 @@ local function updateESP()
 
         local animalsFolder = Workspace:FindFirstChild("Animals")
         if animalsFolder then
-            for _, a in ipairs(animalsFolder:GetChildren()) do processAnimal(a) end
+            for _, a in ipairs(animalsFolder:GetDescendants()) do
+                if a:IsA("Model") then processAnimal(a) end
+            end
         end
         for _, obj in ipairs(Workspace:GetChildren()) do
             if obj:IsA("Model") and obj ~= LocalPlayer.Character then
@@ -860,7 +935,7 @@ local function updateESP()
 end
 
 -- ============================================================
--- TP PARA ANIMAL POR RARIDADE
+-- TP PARA ANIMAL v35 (FIX: GetDescendants + mais padrões)
 -- ============================================================
 local function getAnimalRarity(name)
     name = name:lower()
@@ -869,35 +944,71 @@ local function getAnimalRarity(name)
     else return "Comum" end
 end
 
+local function isAnimalName(name)
+    local n = name:lower()
+    if n:find("wolf") or n:find("lobo") or n:find("coyote") or n:find("coiote") then return true end
+    if n:find("bison") or n:find("bisão") or n:find("bear") or n:find("urso") then return true end
+    if n:find("deer") or n:find("cervo") or n:find("fox") or n:find("raposa") then return true end
+    if n:find("moose") or n:find("alce") or n:find("boar") or n:find("javali") then return true end
+    if n:find("rabbit") or n:find("coelho") then return true end
+    if n:find("legendary") or n:find("lendario") or n:find("rare") or n:find("raro") then return true end
+    return false
+end
+
 local function teleportToNearestAnimalByRarity(rarity)
     local ok, err = pcall(function()
         local char = LocalPlayer.Character
-        if not char then Rayfield:Notify({Title = "TP Animal", Content = "Personagem não encontrado!", Duration = 3}) return end
+        if not char then 
+            Rayfield:Notify({Title = "TP Animal", Content = "Personagem não encontrado!", Duration = 3})
+            return 
+        end
         local myRoot = char:FindFirstChild("HumanoidRootPart")
-        if not myRoot then Rayfield:Notify({Title = "TP Animal", Content = "Root não encontrado!", Duration = 3}) return end
+        if not myRoot then 
+            Rayfield:Notify({Title = "TP Animal", Content = "Root não encontrado!", Duration = 3})
+            return 
+        end
 
         local closest, shortest = nil, math.huge
+        local checkedCount = 0
+        local animalCount = 0
 
         local function checkAnimal(model)
-            if not isAlive(model) then return end
-            if rarity ~= "All" and getAnimalRarity(model.Name) ~= rarity then return end
-            local root = getRoot(model)
+            if not model or not model.Parent then return end
+            checkedCount = checkedCount + 1
+            local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
             if not root or not root.Parent then return end
+
+            if not isAnimalName(model.Name) then return end
+            animalCount = animalCount + 1
+
+            if rarity ~= "All" and getAnimalRarity(model.Name) ~= rarity then return end
+
             local dist = (myRoot.Position - root.Position).Magnitude
-            if dist < shortest then shortest = dist; closest = root end
+            if dist < shortest then 
+                shortest = dist
+                closest = root
+            end
         end
 
+        -- MÉTODO 1: Pasta Animals (recursivo)
         local animalsFolder = Workspace:FindFirstChild("Animals")
         if animalsFolder then
-            for _, a in ipairs(animalsFolder:GetChildren()) do pcall(checkAnimal, a) end
+            for _, a in ipairs(animalsFolder:GetDescendants()) do
+                if a:IsA("Model") then pcall(checkAnimal, a) end
+            end
         end
+
+        -- MÉTODO 2: Filhos diretos de Workspace
         for _, obj in ipairs(Workspace:GetChildren()) do
             if obj:IsA("Model") and obj ~= LocalPlayer.Character then
-                local n = obj.Name
-                if string.find(n, "Wolf") or string.find(n, "Coyote") or string.find(n, "Bison") or
-                   string.find(n, "Bear") or string.find(n, "Deer") or string.find(n, "Fox") or
-                   string.find(n, "Moose") or string.find(n, "Boar") or string.find(n, "Rabbit") or
-                   string.find(n, "Legendary") or string.find(n, "Rare") then
+                pcall(checkAnimal, obj)
+            end
+        end
+
+        -- MÉTODO 3 (FALLBACK): GetDescendants de Workspace se ainda não achou
+        if not closest then
+            for _, obj in ipairs(Workspace:GetDescendants()) do
+                if obj:IsA("Model") and obj ~= LocalPlayer.Character then
                     pcall(checkAnimal, obj)
                 end
             end
@@ -908,12 +1019,26 @@ local function teleportToNearestAnimalByRarity(rarity)
                 if closest and closest.Parent then return closest.CFrame + Vector3.new(0, 5, 0) end
                 return nil
             end)
-            Rayfield:Notify({Title = "TP Animal", Content = "Teleportando... ("..math.floor(shortest).."m)", Duration = 4})
+            Rayfield:Notify({
+                Title = "TP Animal",
+                Content = "Teleportando... ("..math.floor(shortest).."m) - "..animalCount.." animais encontrados",
+                Duration = 4
+            })
         else
-            Rayfield:Notify({Title = "TP Animal", Content = "Nenhum animal encontrado.", Duration = 4})
+            Rayfield:Notify({
+                Title = "TP Animal",
+                Content = "Nenhum animal encontrado (checados: "..checkedCount..")",
+                Duration = 4
+            })
         end
     end)
-    if not ok then Rayfield:Notify({Title = "TP Animal ERRO", Content = tostring(err):sub(1, 80), Duration = 6}) end
+    if not ok then 
+        Rayfield:Notify({
+            Title = "TP Animal ERRO", 
+            Content = tostring(err):sub(1, 100), 
+            Duration = 6
+        }) 
+    end
 end
 
 -- ============================================================
@@ -1034,7 +1159,7 @@ Players.PlayerAdded:Connect(function(plr)
 end)
 
 -- ============================================================
--- LOOPS v34
+-- LOOPS v35
 -- ============================================================
 RunService.Stepped:Connect(function()
     pcall(function() enforceFallProtection() end)
@@ -1101,9 +1226,9 @@ end)
 -- INTERFACE
 -- ============================================================
 local Window = Rayfield:CreateWindow({
-    Name = "Westbound BEST HUNTER v34",
+    Name = "Westbound BEST HUNTER v35",
     LoadingTitle = "Carregando...",
-    LoadingSubtitle = "AntiFall v31 (velocity clamp) | Safe Teleport v33 | Goto longe",
+    LoadingSubtitle = "Safe Teleport v35 (recovery) | TP Animal fix | AntiFall v31",
     Theme = "Default",
     ToggleUIKeybind = Enum.KeyCode.RightControl,
     ConfigurationSaving = { Enabled = false },
@@ -1184,7 +1309,7 @@ PlayerTab:CreateToggle({
             end
             Rayfield:Notify({
                 Title = "Anti Fall v31",
-                Content = "Velocity clamp + Hooks + Died + HealthChanged. Cai lento no ar mas não morre.",
+                Content = "Velocity clamp + Hooks + Died + HealthChanged.",
                 Duration = 5
             })
         end
@@ -1403,7 +1528,7 @@ pcall(function()
 end)
 
 Rayfield:Notify({
-    Title = "BEST HUNTER v34",
-    Content = "AntiFall v31 (velocity clamp de volta) • Safe Teleport v33 • Goto longe",
+    Title = "BEST HUNTER v35",
+    Content = "Safe Teleport v35 (HardProtect enabled + recovery) • TP Animal fix (GetDescendants)",
     Duration = 7,
 })
