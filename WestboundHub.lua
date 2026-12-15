@@ -1,5 +1,5 @@
 -- ============================================================
--- CHOCO HUB | Westbound  —  FLUENT VERSION (FULL)
+-- CHOCO HUB | Westbound — OBSIDIAN VERSION (FULL)
 -- ============================================================
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -12,12 +12,18 @@ local LocalPlayer = Players.LocalPlayer
 local Camera = Workspace.CurrentCamera
 
 -- ============================================================
--- FLUENT LIBRARY (substitui o Rayfield)
+-- OBSIDIAN UI LIBRARY
 -- ============================================================
-local Fluent = loadstring(game:HttpGet("https://github.com/dawid-scripts/Fluent/releases/latest/download/main.lua"))()
+local repo = "https://raw.githubusercontent.com/deividcomsono/Obsidian/main/"
+local Library = loadstring(game:HttpGet(repo .. "Library.lua"))()
+local ThemeManager = loadstring(game:HttpGet(repo .. "addons/ThemeManager.lua"))()
+local SaveManager = loadstring(game:HttpGet(repo .. "addons/SaveManager.lua"))()
+
+Library.ForceCheckbox = false
+Library.ShowToggleFrameInKeybinds = true
 
 -- ============================================================
--- KEY SYSTEM (custom, pois Fluent não tem nativo)
+-- KEY SYSTEM (custom, pois Obsidian não tem nativo)
 -- ============================================================
 local VALID_KEY = "ChocoBestScript"
 
@@ -781,7 +787,7 @@ local function setWallbang(state)
     Config.Wallbang = state
     if state then
         installWallbangRaycastHook()
-        Fluent:Notify({Title = "Wallbang", Content = "Tiros atravessam paredes (modo otimizado).", Duration = 3})
+        Library:Notify("Wallbang ativado — tiros atravessam paredes.", 3)
     end
 end
 
@@ -1595,9 +1601,9 @@ end
 local function teleportToNearestAnimalByRarity(rarity)
     local ok, err = pcall(function()
         local char = LocalPlayer.Character
-        if not char then Fluent:Notify({Title="TP Animal", Content="Personagem nao encontrado!", Duration=3}); return end
+        if not char then Library:Notify("TP Animal: personagem nao encontrado!", 3); return end
         local myRoot = char:FindFirstChild("HumanoidRootPart")
-        if not myRoot then Fluent:Notify({Title="TP Animal", Content="Root nao encontrado!", Duration=3}); return end
+        if not myRoot then Library:Notify("TP Animal: root nao encontrado!", 3); return end
 
         local closest, shortest = nil, math.huge
         local checkedCount, animalCount = 0, 0
@@ -1634,12 +1640,12 @@ local function teleportToNearestAnimalByRarity(rarity)
                 if closest and closest.Parent then return closest.CFrame + Vector3.new(0,5,0) end
                 return nil
             end)
-            Fluent:Notify({Title="TP Animal", Content="Teleportando... ("..math.floor(shortest).."m) - "..animalCount.." animais", Duration=4})
+            Library:Notify("TP Animal: teleportando... ("..math.floor(shortest).."m) — "..animalCount.." animais", 4)
         else
-            Fluent:Notify({Title="TP Animal", Content="Nenhum animal encontrado (checados: "..checkedCount..")", Duration=4})
+            Library:Notify("TP Animal: nenhum animal encontrado (checados: "..checkedCount..")", 4)
         end
     end)
-    if not ok then Fluent:Notify({Title="TP Animal ERRO", Content=tostring(err):sub(1,100), Duration=6}) end
+    if not ok then Library:Notify("TP Animal ERRO: "..tostring(err):sub(1,100), 6) end
 end
 
 -- ============================================================
@@ -1818,157 +1824,205 @@ UserInputService.InputEnded:Connect(function(input)
 end)
 
 -- ============================================================
--- JANELA FLUENT
+-- JANELA OBSIDIAN
 -- ============================================================
-local Window = Fluent:CreateWindow({
+local Window = Library:CreateWindow({
     Title = "Choco Hub",
-    SubTitle = "Westbound",
-    TabWidth = 160,
-    Size = UDim2.fromOffset(580, 460),
-    Acrylic = true,
-    Theme = "Dark",
-    MinimizeKey = Enum.KeyCode.RightControl
+    Footer = "Westbound",
+    ToggleKeybind = Enum.KeyCode.RightControl,
+    Center = true,
+    AutoShow = true,
+    NotifySide = "Right",
+    Resizable = true,
+    ShowCustomCursor = true,
 })
 
+-- ============================================================
+-- TABS
+-- ============================================================
 local Tabs = {
-    Combat    = Window:AddTab({ Title = "Combat",    Icon = "swords" }),
-    ESP       = Window:AddTab({ Title = "ESP",       Icon = "eye" }),
-    Player    = Window:AddTab({ Title = "Player",    Icon = "user" }),
-    Client    = Window:AddTab({ Title = "Client",    Icon = "settings" }),
-    Commands  = Window:AddTab({ Title = "Comandos",  Icon = "terminal" }),
-    AntiKicks = Window:AddTab({ Title = "Anti Kicks", Icon = "shield" }),
+    Combat    = Window:AddTab("Combat", "swords"),
+    ESP       = Window:AddTab("ESP", "eye"),
+    Player    = Window:AddTab("Player", "user"),
+    Client    = Window:AddTab("Client", "settings"),
+    Commands  = Window:AddTab("Comandos", "terminal"),
+    AntiKicks = Window:AddTab("Anti Kicks", "shield"),
 }
-Window:SelectTab(1)
 
 -- ============================================================
 -- ABA COMBAT
 -- ============================================================
-local CombatTab = Tabs.Combat
-CombatTab:AddSection({ Title = "Aimbot" })
+local CombatLeft  = Tabs.Combat:AddLeftGroupbox("Aimbot")
+local CombatRight = Tabs.Combat:AddRightGroupbox("Wallbang")
 
-CombatTab:AddToggle("AimbotPlayers", {
-    Title = "Aimbot Jogadores", Default = false,
+CombatLeft:AddToggle("AimbotPlayers", {
+    Text = "Aimbot Jogadores",
+    Default = false,
+    Tooltip = "Mira automaticamente em jogadores",
     Callback = function(v) Config.AimbotPlayers = v end
 })
-CombatTab:AddToggle("AimbotAnimals", {
-    Title = "Aimbot Animais", Default = false,
+CombatLeft:AddToggle("AimbotAnimals", {
+    Text = "Aimbot Animais",
+    Default = false,
+    Tooltip = "Mira automaticamente em animais",
     Callback = function(v) Config.AimbotAnimals = v end
 })
-CombatTab:AddToggle("TeamCheck", {
-    Title = "Team Check", Default = true,
+CombatLeft:AddToggle("TeamCheck", {
+    Text = "Team Check",
+    Default = true,
+    Tooltip = "Ignora jogadores do mesmo time",
     Callback = function(v) Config.TeamCheck = v end
 })
-CombatTab:AddDropdown("MyTeam", {
-    Title = "Meu Time (Alvo)",
+CombatLeft:AddDropdown("MyTeam", {
+    Text = "Meu Time (Alvo)",
     Values = { "Auto", "Cowboy", "Outlaw" },
-    Default = 1, Multi = false,
+    Default = 1,
+    Multi = false,
     Callback = function(v) Config.MyTeam = v end
 })
-CombatTab:AddDropdown("AimbotAnimalFilter", {
-    Title = "Filtro Animal",
+CombatLeft:AddDropdown("AimbotAnimalFilter", {
+    Text = "Filtro Animal",
     Values = { "All","Legendary","Rare","Wolf","Coyote","Bison","Bear","GrizzlyBear","BlackBear","Deer","Fox","Moose","Boar","Rabbit" },
-    Default = 1, Multi = false,
+    Default = 1,
+    Multi = false,
     Callback = function(v) Config.AimbotSpecificAnimal = v end
 })
-CombatTab:AddDropdown("AimMode", {
-    Title = "Modo de Mira",
+CombatLeft:AddDropdown("AimMode", {
+    Text = "Modo de Mira",
     Values = { "Auto-Lock", "Hold" },
-    Default = 1, Multi = false,
+    Default = 1,
+    Multi = false,
     Callback = function(v) Config.AimMode = v end
 })
-CombatTab:AddSlider("AimbotFOV", {
-    Title = "FOV", Default = 350, Min = 20, Max = 800, Rounding = 0,
+CombatLeft:AddSlider("AimbotFOV", {
+    Text = "FOV",
+    Default = 350,
+    Min = 20,
+    Max = 800,
+    Rounding = 0,
     Callback = function(v) Config.FOV = v end
 })
-CombatTab:AddSlider("AimbotSmooth", {
-    Title = "Suavizacao", Default = 1, Min = 0.05, Max = 1, Rounding = 2,
+CombatLeft:AddSlider("AimbotSmooth", {
+    Text = "Suavizacao",
+    Default = 1,
+    Min = 0.05,
+    Max = 1,
+    Rounding = 2,
     Callback = function(v) Config.Smoothness = v end
 })
-CombatTab:AddSlider("AimbotDistance", {
-    Title = "Distancia Max", Default = 300, Min = 50, Max = 2000, Rounding = 0,
+CombatLeft:AddSlider("AimbotDistance", {
+    Text = "Distancia Max",
+    Default = 300,
+    Min = 50,
+    Max = 2000,
+    Rounding = 0,
     Callback = function(v) Config.MaxDistance = v end
 })
 
-CombatTab:AddSection({ Title = "Wallbang" })
-CombatTab:AddToggle("Wallbang", {
-    Title = "Atirar Atraves das Paredes", Default = false,
+CombatRight:AddToggle("Wallbang", {
+    Text = "Atirar Atraves das Paredes",
+    Default = false,
+    Tooltip = "Tiros atravessam paredes (modo otimizado)",
     Callback = function(v) setWallbang(v) end
 })
 
 -- ============================================================
 -- ABA ESP
 -- ============================================================
-local ESPTab = Tabs.ESP
-ESPTab:AddSection({ Title = "Entidades" })
+local ESPLeft  = Tabs.ESP:AddLeftGroupbox("Entidades")
+local ESPRight = Tabs.ESP:AddRightGroupbox("Config")
 
-ESPTab:AddDropdown("ESPAnimalFilter", {
-    Title = "Filtro Animal",
+ESPLeft:AddDropdown("ESPAnimalFilter", {
+    Text = "Filtro Animal",
     Values = { "All","Legendary","Rare","Wolf","Coyote","Bison","Bear","GrizzlyBear","BlackBear","Deer","Fox","Moose","Boar","Rabbit" },
-    Default = 1, Multi = false,
+    Default = 1,
+    Multi = false,
     Callback = function(v) Config.ESPSpecificAnimal = v end
 })
-ESPTab:AddToggle("ESPAnimals", {
-    Title = "ESP Animais", Default = false,
+ESPLeft:AddToggle("ESPAnimals", {
+    Text = "ESP Animais",
+    Default = false,
     Callback = function(v)
         Config.ESPAnimals = v
         if not v then task.defer(updateESP) end
     end
 })
-ESPTab:AddToggle("ESPHorses", {
-    Title = "ESP Cavalos", Default = false,
+ESPLeft:AddToggle("ESPHorses", {
+    Text = "ESP Cavalos",
+    Default = false,
     Callback = function(v) Config.ESPHorses = v end
 })
-ESPTab:AddToggle("ESPChests", {
-    Title = "ESP Baus", Default = false,
+ESPLeft:AddToggle("ESPChests", {
+    Text = "ESP Baus",
+    Default = false,
     Callback = function(v) Config.ESPChests = v end
 })
-ESPTab:AddToggle("ESPPlayers", {
-    Title = "ESP Jogadores", Default = false,
+ESPLeft:AddToggle("ESPPlayers", {
+    Text = "ESP Jogadores",
+    Default = false,
     Callback = function(v) Config.ESPPlayers = v end
 })
-ESPTab:AddSlider("ESPMaxDistance", {
-    Title = "Distancia Max ESP", Default = 1200, Min = 100, Max = 5000, Rounding = 0,
+
+ESPRight:AddSlider("ESPMaxDistance", {
+    Text = "Distancia Max ESP",
+    Default = 1200,
+    Min = 100,
+    Max = 5000,
+    Rounding = 0,
     Callback = function(v) Config.ESPMaxDistance = v end
 })
-ESPTab:AddButton({
-    Title = "Limpar ESP", Description = "Remove todos os highlights/billboards",
-    Callback = function()
+ESPRight:AddButton({
+    Text = "Limpar ESP",
+    Tooltip = "Remove todos os highlights/billboards",
+    Func = function()
         clearAllESP()
-        Fluent:Notify({ Title = "ESP", Content = "Cache limpo!", Duration = 3 })
+        Library:Notify("ESP: cache limpo!", 3)
     end
 })
 
 -- ============================================================
 -- ABA PLAYER
 -- ============================================================
-local PlayerTab = Tabs.Player
-PlayerTab:AddSection({ Title = "Movimento" })
+local PlayerLeft  = Tabs.Player:AddLeftGroupbox("Movimento")
+local PlayerRight = Tabs.Player:AddRightGroupbox("Cavalo / TP Animal")
 
-PlayerTab:AddToggle("SpeedHack", {
-    Title = "Speed Hack", Default = false,
+PlayerLeft:AddToggle("SpeedHack", {
+    Text = "Speed Hack",
+    Default = false,
     Callback = function(v) Config.SpeedEnabled = v end
 })
-PlayerTab:AddSlider("SpeedValue", {
-    Title = "Velocidade", Default = 60, Min = 16, Max = 60, Rounding = 0,
+PlayerLeft:AddSlider("SpeedValue", {
+    Text = "Velocidade",
+    Default = 60,
+    Min = 16,
+    Max = 60,
+    Rounding = 0,
     Callback = function(v) Config.SpeedValue = v end
 })
-PlayerTab:AddToggle("JumpPower", {
-    Title = "Jump Power", Default = false,
+PlayerLeft:AddToggle("JumpPower", {
+    Text = "Jump Power",
+    Default = false,
     Callback = function(v) Config.JumpEnabled = v end
 })
-PlayerTab:AddSlider("JumpValue", {
-    Title = "Altura do Pulo", Default = 120, Min = 50, Max = 500, Rounding = 0,
+PlayerLeft:AddSlider("JumpValue", {
+    Text = "Altura do Pulo",
+    Default = 120,
+    Min = 50,
+    Max = 500,
+    Rounding = 0,
     Callback = function(v) Config.JumpValue = v end
 })
-PlayerTab:AddToggle("Fly", {
-    Title = "Fly", Default = false,
+PlayerLeft:AddToggle("Fly", {
+    Text = "Fly",
+    Default = false,
+    Tooltip = "Protecao agressiva — imortal no Fly",
     Callback = function(v)
         Config.FlyEnabled = v
         if v then
             setHardProtection(true)
             enforceFlyProtection()
             startFly()
-            Fluent:Notify({ Title = "Fly", Content = "Protecao agressiva ativada! Imortal no Fly.", Duration = 4 })
+            Library:Notify("Fly ativado — protecao agressiva!", 4)
         else
             stopFly()
             local char = LocalPlayer.Character
@@ -1982,16 +2036,22 @@ PlayerTab:AddToggle("Fly", {
         end
     end
 })
-PlayerTab:AddSlider("FlySpeed", {
-    Title = "Velocidade do Fly", Default = 80, Min = 20, Max = 300, Rounding = 0,
+PlayerLeft:AddSlider("FlySpeed", {
+    Text = "Velocidade do Fly",
+    Default = 80,
+    Min = 20,
+    Max = 300,
+    Rounding = 0,
     Callback = function(v) Config.FlySpeed = v end
 })
-PlayerTab:AddToggle("Noclip", {
-    Title = "Noclip", Default = false,
+PlayerLeft:AddToggle("Noclip", {
+    Text = "Noclip",
+    Default = false,
     Callback = function(v) Config.Noclip = v end
 })
-PlayerTab:AddToggle("AntiFall", {
-    Title = "Anti Fall", Default = false,
+PlayerLeft:AddToggle("AntiFall", {
+    Text = "Anti Fall",
+    Default = false,
     Callback = function(v)
         Config.AntiFallAll = v
         if v then
@@ -2008,22 +2068,21 @@ PlayerTab:AddToggle("AntiFall", {
                     hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, false)
                 end
             end
-            Fluent:Notify({ Title = "Anti Fall", Content = "Ativado!", Duration = 3 })
+            Library:Notify("Anti Fall ativado!", 3)
         end
     end
 })
 
-PlayerTab:AddSection({ Title = "Cavalo" })
-PlayerTab:AddButton({
-    Title = "Montar no Meu Cavalo",
-    Callback = function()
+PlayerRight:AddButton({
+    Text = "Montar no Meu Cavalo",
+    Func = function()
         local ok, msg = mountMyHorse()
-        Fluent:Notify({ Title = "Cavalo", Content = msg, Duration = 6 })
+        Library:Notify(msg, 6)
     end
 })
-PlayerTab:AddButton({
-    Title = "Desmontar",
-    Callback = function()
+PlayerRight:AddButton({
+    Text = "Desmontar",
+    Func = function()
         local char = LocalPlayer.Character
         if char then
             local hum = char:FindFirstChildOfClass("Humanoid")
@@ -2031,94 +2090,101 @@ PlayerTab:AddButton({
                 hum.Sit = false
                 State.HorseMounted = false
                 State.FallbackMounted = false
-                Fluent:Notify({ Title = "Cavalo", Content = "Desmontado!", Duration = 3 })
+                Library:Notify("Desmontado!", 3)
             end
         end
     end
 })
-
-PlayerTab:AddSection({ Title = "TP Animal" })
-PlayerTab:AddDropdown("TPRarity", {
-    Title = "Raridade",
+PlayerRight:AddDropdown("TPRarity", {
+    Text = "Raridade",
     Values = { "All", "Legendary", "Rare", "Comum" },
-    Default = 1, Multi = false,
+    Default = 1,
+    Multi = false,
     Callback = function(v) Config.AnimalTPRarity = v end
 })
-PlayerTab:AddButton({
-    Title = "TP Animal",
-    Callback = function() teleportToNearestAnimalByRarity(Config.AnimalTPRarity) end
+PlayerRight:AddButton({
+    Text = "TP Animal",
+    Func = function() teleportToNearestAnimalByRarity(Config.AnimalTPRarity) end
 })
-PlayerTab:AddSlider("TPSpeed", {
-    Title = "Velocidade do TP", Default = 350, Min = 100, Max = 800, Rounding = 0,
+PlayerRight:AddSlider("TPSpeed", {
+    Text = "Velocidade do TP",
+    Default = 350,
+    Min = 100,
+    Max = 800,
+    Rounding = 0,
     Callback = function(v) Config.TeleportSpeed = v end
 })
-PlayerTab:AddButton({
-    Title = "Parar TP",
-    Callback = function()
+PlayerRight:AddButton({
+    Text = "Parar TP",
+    Func = function()
         stopTeleport()
-        Fluent:Notify({ Title = "TP", Content = "Parado!", Duration = 2 })
+        Library:Notify("TP parado!", 2)
     end
 })
 
 -- ============================================================
 -- ABA CLIENT
 -- ============================================================
-local ClientTab = Tabs.Client
-ClientTab:AddSection({ Title = "Notificacoes" })
+local ClientLeft  = Tabs.Client:AddLeftGroupbox("Notificacoes / Tempo")
+local ClientRight = Tabs.Client:AddRightGroupbox("Visual / Performance")
 
-ClientTab:AddToggle("JoinLeaveNotify", {
-    Title = "Notificacoes de Entrada/Saida", Default = false,
+ClientLeft:AddToggle("JoinLeaveNotify", {
+    Text = "Notificacoes de Entrada/Saida",
+    Default = false,
     Callback = function(v)
         Config.JoinLeaveNotify = v
         if v then
             ensureNotifyGui()
-            Fluent:Notify({ Title = "Notificacoes", Content = "Mostrando jogadores que entram e saem.", Duration = 3 })
+            Library:Notify("Notificacoes de entrada/saida ativadas.", 3)
         end
     end
 })
-
-ClientTab:AddSection({ Title = "Tempo" })
-ClientTab:AddToggle("ForceDay", {
-    Title = "Day Time", Default = false,
+ClientLeft:AddToggle("ForceDay", {
+    Text = "Day Time",
+    Default = false,
     Callback = function(v) setForceTime(v and "day" or nil) end
 })
-ClientTab:AddToggle("ForceNight", {
-    Title = "Night Time", Default = false,
+ClientLeft:AddToggle("ForceNight", {
+    Text = "Night Time",
+    Default = false,
     Callback = function(v) setForceTime(v and "night" or nil) end
 })
 
-ClientTab:AddSection({ Title = "Visual" })
-ClientTab:AddSlider("CameraFOV", {
-    Title = "FOV Camera", Default = 70, Min = 40, Max = 120, Rounding = 0,
+ClientRight:AddSlider("CameraFOV", {
+    Text = "FOV Camera",
+    Default = 70,
+    Min = 40,
+    Max = 120,
+    Rounding = 0,
     Callback = function(v)
         Config.CameraFOV = v
         if Workspace.CurrentCamera then Workspace.CurrentCamera.FieldOfView = v end
     end
 })
-ClientTab:AddToggle("Fullbright", {
-    Title = "Fullbright", Default = false,
+ClientRight:AddToggle("Fullbright", {
+    Text = "Fullbright",
+    Default = false,
     Callback = function(v) setFullbright(v) end
 })
-ClientTab:AddToggle("Xray", {
-    Title = "Xray", Default = false,
+ClientRight:AddToggle("Xray", {
+    Text = "Xray",
+    Default = false,
     Callback = function(v) setXray(v) end
 })
-ClientTab:AddButton({
-    Title = "Remove Fog",
-    Callback = function()
+ClientRight:AddButton({
+    Text = "Remove Fog",
+    Func = function()
         Lighting.FogEnd = 1000000
         Lighting.FogStart = 0
     end
 })
-ClientTab:AddButton({
-    Title = "No Shadows",
-    Callback = function() Lighting.GlobalShadows = false end
+ClientRight:AddButton({
+    Text = "No Shadows",
+    Func = function() Lighting.GlobalShadows = false end
 })
-
-ClientTab:AddSection({ Title = "Performance" })
-ClientTab:AddButton({
-    Title = "FPS Boost",
-    Callback = function()
+ClientRight:AddButton({
+    Text = "FPS Boost",
+    Func = function()
         for _, v in ipairs(Workspace:GetDescendants()) do
             if v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Beam")
                or v:IsA("Smoke") or v:IsA("Fire") then
@@ -2129,33 +2195,32 @@ ClientTab:AddButton({
         settings().Rendering.QualityLevel = 1
         Lighting.GlobalShadows = false
         Lighting.FogEnd = 1000000
-        Fluent:Notify({ Title = "FPS Boost", Content = "Ativado!", Duration = 4 })
+        Library:Notify("FPS Boost ativado!", 4)
     end
 })
 
 -- ============================================================
 -- ABA COMANDOS
 -- ============================================================
-local CmdTab = Tabs.Commands
-CmdTab:AddSection({ Title = "Fling" })
+local CmdLeft  = Tabs.Commands:AddLeftGroupbox("Fling / Utilidades")
+local CmdRight = Tabs.Commands:AddRightGroupbox("Goto Instantaneo")
 
-CmdTab:AddToggle("WalkFling", {
-    Title = "WalkFling", Default = false,
+CmdLeft:AddToggle("WalkFling", {
+    Text = "WalkFling",
+    Default = false,
     Callback = function(v)
         if v then startWalkFling() else stopWalkFling() end
     end
 })
-
-CmdTab:AddSection({ Title = "Utilidades" })
-CmdTab:AddButton({
-    Title = "Rejoin Server",
-    Callback = function()
+CmdLeft:AddButton({
+    Text = "Rejoin Server",
+    Func = function()
         game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
     end
 })
-CmdTab:AddButton({
-    Title = "Server Hop",
-    Callback = function()
+CmdLeft:AddButton({
+    Text = "Server Hop",
+    Func = function()
         local ts = game:GetService("TeleportService")
         local hs = game:GetService("HttpService")
         local servers = {}
@@ -2175,10 +2240,9 @@ CmdTab:AddButton({
     end
 })
 
-CmdTab:AddSection({ Title = "Goto Instantaneo (+10 no ar)" })
-CmdTab:AddButton({
-    Title = "Goto Proximo",
-    Callback = function()
+CmdRight:AddButton({
+    Text = "Goto Proximo",
+    Func = function()
         local char = LocalPlayer.Character; if not char then return end
         local myRoot = char:FindFirstChild("HumanoidRootPart"); if not myRoot then return end
         local closestPlayer, closestRoot, dist = nil, nil, math.huge
@@ -2193,9 +2257,9 @@ CmdTab:AddButton({
         end
         if closestRoot then
             local ok, msg = instantGoto(closestRoot)
-            Fluent:Notify({ Title = "Goto", Content = msg.." ("..math.floor(dist).."m)", Duration = 3 })
+            Library:Notify(msg.." ("..math.floor(dist).."m)", 3)
         else
-            Fluent:Notify({ Title = "Goto", Content = "Nenhum jogador proximo.", Duration = 3 })
+            Library:Notify("Nenhum jogador proximo.", 3)
         end
     end
 })
@@ -2208,10 +2272,11 @@ local function getOtherPlayerList()
     return list
 end
 
-local GotoDropdown = CmdTab:AddDropdown("GotoTarget", {
-    Title = "Jogador",
+local GotoDropdown = CmdRight:AddDropdown("GotoTarget", {
+    Text = "Jogador",
     Values = getOtherPlayerList(),
-    Default = 1, Multi = false,
+    Default = 1,
+    Multi = false,
     Callback = function(v)
         if v and v ~= "Nenhum" then Config.GotoTarget = v else Config.GotoTarget = nil end
     end
@@ -2236,52 +2301,47 @@ Players.PlayerRemoving:Connect(function(leaving)
     if Config.GotoTarget == leaving.Name then Config.GotoTarget = nil end
 end)
 
-CmdTab:AddButton({
-    Title = "Atualizar Lista",
-    Callback = function()
+CmdRight:AddButton({
+    Text = "Atualizar Lista",
+    Func = function()
         pcall(function()
             if GotoDropdown and GotoDropdown.SetValues then
                 GotoDropdown:SetValues(getOtherPlayerList())
             end
         end)
-        Fluent:Notify({ Title = "Goto", Content = "Lista atualizada!", Duration = 2 })
+        Library:Notify("Lista atualizada!", 2)
     end
 })
-
-CmdTab:AddButton({
-    Title = "Goto Selecionado",
-    Callback = function()
+CmdRight:AddButton({
+    Text = "Goto Selecionado",
+    Func = function()
         local targetName = Config.GotoTarget
-        if not targetName then
-            Fluent:Notify({ Title = "Goto", Content = "Selecione um jogador!", Duration = 3 }); return
-        end
+        if not targetName then Library:Notify("Selecione um jogador!", 3); return end
         local plr = Players:FindFirstChild(targetName)
         if plr and plr.Character then
             local r = plr.Character:FindFirstChild("HumanoidRootPart")
             if r then
                 local ok, msg = instantGoto(r)
-                Fluent:Notify({ Title = "Goto", Content = msg.." -> "..targetName, Duration = 3 })
+                Library:Notify(msg.." -> "..targetName, 3)
             else
-                Fluent:Notify({ Title = "Goto", Content = "Alvo sem root!", Duration = 3 })
+                Library:Notify("Alvo sem root!", 3)
             end
         else
-            Fluent:Notify({ Title = "Goto", Content = "Jogador nao encontrado!", Duration = 3 })
+            Library:Notify("Jogador nao encontrado!", 3)
         end
     end
 })
-
-CmdTab:AddButton({
-    Title = "Parar TP",
-    Callback = function()
+CmdRight:AddButton({
+    Text = "Parar TP",
+    Func = function()
         stopTeleport()
-        Fluent:Notify({ Title = "TP", Content = "Parado!", Duration = 2 })
+        Library:Notify("TP parado!", 2)
     end
 })
 
-CmdTab:AddSection({ Title = "Extras" })
-CmdTab:AddButton({
-    Title = "Reset Character",
-    Callback = function()
+CmdLeft:AddButton({
+    Text = "Reset Character",
+    Func = function()
         State.ManualReset = true
         local char = LocalPlayer.Character
         if char then
@@ -2289,64 +2349,70 @@ CmdTab:AddButton({
             if hum then pcall(function() hum.Health = 0 end) end
             if not hum or hum.Health > 0 then pcall(function() char:BreakJoints() end) end
         end
-        Fluent:Notify({ Title = "Reset", Content = "Reset ativado.", Duration = 3 })
+        Library:Notify("Reset ativado.", 3)
         task.delay(5, function() State.ManualReset = false end)
     end
 })
-CmdTab:AddButton({
-    Title = "Infinite Jump",
-    Callback = function()
+CmdLeft:AddButton({
+    Text = "Infinite Jump",
+    Func = function()
         UserInputService.JumpRequest:Connect(function()
             local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
             if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
         end)
-        Fluent:Notify({ Title = "Infinite Jump", Content = "Ativado!", Duration = 4 })
+        Library:Notify("Infinite Jump ativado!", 4)
     end
 })
-CmdTab:AddButton({
-    Title = "Copy JobId",
-    Callback = function()
+CmdLeft:AddButton({
+    Text = "Copy JobId",
+    Func = function()
         if setclipboard then setclipboard(game.JobId) end
-        Fluent:Notify({ Title = "JobId", Content = "Copiado!", Duration = 3 })
+        Library:Notify("JobId copiado!", 3)
     end
 })
-CmdTab:AddButton({
-    Title = "Copy PlaceId",
-    Callback = function()
+CmdLeft:AddButton({
+    Text = "Copy PlaceId",
+    Func = function()
         if setclipboard then setclipboard(tostring(game.PlaceId)) end
-        Fluent:Notify({ Title = "PlaceId", Content = "Copiado!", Duration = 3 })
+        Library:Notify("PlaceId copiado!", 3)
     end
 })
 
 -- ============================================================
 -- ABA ANTI KICKS
 -- ============================================================
-local AntiTab = Tabs.AntiKicks
-AntiTab:AddSection({ Title = "Anti Kicks" })
+local AntiLeft = Tabs.AntiKicks:AddLeftGroupbox("Anti Kicks")
+local AntiRight = Tabs.AntiKicks:AddRightGroupbox("Anti Input")
 
-AntiTab:AddToggle("BestAntiKick", {
-    Title = "Best Anti-Kick", Default = false,
+AntiLeft:AddToggle("BestAntiKick", {
+    Text = "Best Anti-Kick",
+    Default = false,
     Callback = function(v) toggleBestAntiKick(v) end
 })
-AntiTab:AddToggle("BestBestAntiKick", {
-    Title = "Best Best Anti-Kick", Default = false,
+AntiLeft:AddToggle("BestBestAntiKick", {
+    Text = "Best Best Anti-Kick",
+    Default = false,
     Callback = function(v)
         setBestBestAntiKick(v)
-        if v then Fluent:Notify({ Title = "Best Best Anti-Kick", Content = "Ativado!", Duration = 4 }) end
+        if v then Library:Notify("Best Best Anti-Kick ativado!", 4) end
     end
 })
 
-AntiTab:AddSection({ Title = "Anti Input" })
-AntiTab:AddToggle("AntiInput", {
-    Title = "Anti Input", Default = false,
+AntiRight:AddToggle("AntiInput", {
+    Text = "Anti Input",
+    Default = false,
     Callback = function(v)
         Config.AntiInput = v
         setAntiInput(v)
-        if v then Fluent:Notify({ Title = "Anti Input", Content = "Modo Muralha ativado!", Duration = 4 }) end
+        if v then Library:Notify("Anti Input (Modo Muralha) ativado!", 4) end
     end
 })
-AntiTab:AddSlider("AntiInputDist", {
-    Title = "Distancia Max", Default = 50, Min = 10, Max = 200, Rounding = 0,
+AntiRight:AddSlider("AntiInputDist", {
+    Text = "Distancia Max",
+    Default = 50,
+    Min = 10,
+    Max = 200,
+    Rounding = 0,
     Callback = function(v) Config.AntiInputMaxDistance = v end
 })
 
@@ -2362,3 +2428,15 @@ pcall(function()
     c.Color = Color3.fromRGB(255,255,255)
     State.FOVCircle = c
 end)
+
+-- ============================================================
+-- CONFIG SAVING (Obsidian)
+-- ============================================================
+SaveManager:SetLibrary(Library)
+SaveManager:SetIgnoreIndexes({})
+SaveManager:SetFolder("ChocoHub")
+SaveManager:BuildConfigSection(Tabs.Client)
+SaveManager:LoadAutoloadConfig()
+
+ThemeManager:SetLibrary(Library)
+ThemeManager:ApplyToTab(Tabs.Client)
