@@ -1,5 +1,5 @@
 -- ============================================================
--- CHOCO HUB | Westbound — OBSIDIAN VERSION (FULL + FIXES v3)
+-- CHOCO HUB | Westbound — OBSIDIAN VERSION (FULL + FIX v4)
 -- ============================================================
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -130,10 +130,11 @@ local State = {
     OriginalFallenDestroyHeight = Workspace.FallenPartsDestroyHeight,
     RaycastHookInstalled = false, WallbangInstalled = false,
     NotifyGui = nil, NotifyContainer = nil,
+    DebugCaptureUntil = 0,
 }
 
 -- ============================================================
--- FORWARD DECLARATIONS (fix do bug do Goto + TP Cavalo)
+-- FORWARD DECLARATIONS
 -- ============================================================
 local safeTeleport
 local stopTeleport
@@ -227,20 +228,20 @@ end
 local function getRawTeamName(plr)
     if not plr then return nil end
     if plr.Team then return plr.Team.Name end
-    for _, key in ipairs({"Team","team","Side","side","TeamName","teamName","Faction","faction"}) do
+    for _, key in ipairs({"Team","team","Side","side","TeamName","teamName","Faction","faction","Role","role","Job","job"}) do
         local v = plr:GetAttribute(key); if v then return tostring(v) end
     end
     local char = plr.Character
     if char then
-        for _, key in ipairs({"Team","team","Side","side","TeamName","teamName","Faction","faction"}) do
+        for _, key in ipairs({"Team","team","Side","side","TeamName","teamName","Faction","faction","Role","role"}) do
             local v = char:GetAttribute(key); if v then return tostring(v) end
         end
-        for _, name in ipairs({"Team","TeamName","Side","Faction"}) do
+        for _, name in ipairs({"Team","TeamName","Side","Faction","TeamValue"}) do
             local obj = char:FindFirstChild(name, true)
             if obj and obj:IsA("ValueBase") then return tostring(obj.Value) end
         end
     end
-    for _, name in ipairs({"Team","TeamName","Side","Faction"}) do
+    for _, name in ipairs({"Team","TeamName","Side","Faction","TeamValue"}) do
         local obj = plr:FindFirstChild(name, true)
         if obj and obj:IsA("ValueBase") then return tostring(obj.Value) end
     end
@@ -393,14 +394,14 @@ end
 
 local function isOwnedByLocal(horse)
     if not horse or not horse.Parent then return false end
-    for _, attr in ipairs({"Owner","OwnerId","OwnerName","Player","PlayerId","HorseOwner"}) do
+    for _, attr in ipairs({"Owner","OwnerId","OwnerName","Player","PlayerId","HorseOwner","OwnerUserId","OwnerPlayer","UserId","Creator","CreatorId"}) do
         local v = horse:GetAttribute(attr)
         if v then
             if tostring(v) == tostring(LocalPlayer.UserId) then return true end
             if tostring(v) == LocalPlayer.Name then return true end
         end
     end
-    for _, name in ipairs({"Owner","OwnerId","OwnerName","Player","HorseOwner"}) do
+    for _, name in ipairs({"Owner","OwnerId","OwnerName","Player","HorseOwner","OwnerUserId","UserId"}) do
         local obj = horse:FindFirstChild(name, true)
         if obj and obj:IsA("ValueBase") then
             if tostring(obj.Value) == tostring(LocalPlayer.UserId) then return true end
@@ -411,8 +412,8 @@ local function isOwnedByLocal(horse)
     while p and p ~= Workspace do
         if p.Name == LocalPlayer.Name then return true end
         if p:IsA("Model") then
-            local ownerAttr = p:GetAttribute("Owner")
-            if ownerAttr and tostring(ownerAttr) == tostring(LocalPlayer.UserId) then return true end
+            local ownerAttr = p:GetAttribute("Owner") or p:GetAttribute("OwnerId") or p:GetAttribute("Player")
+            if ownerAttr and (tostring(ownerAttr) == tostring(LocalPlayer.UserId) or tostring(ownerAttr) == LocalPlayer.Name) then return true end
         end
         p = p.Parent
     end
@@ -427,15 +428,37 @@ local function findAllHorses()
     return horses
 end
 
+local function findNearestHorse(maxDist)
+    local char = LocalPlayer.Character; if not char then return nil end
+    local myRoot = getRoot(char); if not myRoot then return nil end
+    local best, bestDist = nil, maxDist or math.huge
+    for _, h in ipairs(findAllHorses()) do
+        local r = getRoot(h)
+        if r then
+            local d = (myRoot.Position - r.Position).Magnitude
+            if d < bestDist then best = h; bestDist = d end
+        end
+    end
+    return best, bestDist
+end
+
 local function teleportToMyHorse()
     local all = findAllHorses()
     local myHorse = nil
     for _, h in ipairs(all) do
         if isOwnedByLocal(h) then myHorse = h; break end
     end
+
+    -- Fallback: se não achou dono, pega o cavalo mais próximo (até 150 studs)
     if not myHorse then
-        Library:Notify("Nenhum cavalo seu encontrado!", 4)
-        return
+        local nearest, dist = findNearestHorse(150)
+        if nearest then
+            myHorse = nearest
+            Library:Notify("Dono nao detectado — usando cavalo mais proximo ("..math.floor(dist).."m)", 4)
+        else
+            Library:Notify("Nenhum cavalo encontrado (nem seu, nem proximo)!", 4)
+            return
+        end
     end
 
     local char = LocalPlayer.Character
@@ -445,19 +468,22 @@ local function teleportToMyHorse()
     local horseRoot = getRoot(myHorse)
     if not horseRoot then Library:Notify("Cavalo sem Root!", 3); return end
 
-    -- Usa safeTeleport (agora disponível graças ao forward declaration)
     local targetCF = horseRoot.CFrame + Vector3.new(0, 4, 0)
-    safeTeleport(targetCF, Config.TeleportSpeed, function()
+    local started = safeTeleport(targetCF, Config.TeleportSpeed, function()
         if myHorse and myHorse.Parent then
             local hr = getRoot(myHorse)
             if hr then return hr.CFrame + Vector3.new(0, 4, 0) end
         end
         return nil
     end)
-    Library:Notify("Teleportando para o seu cavalo...", 3)
+
+    if started then
+        Library:Notify("Teleportando para o seu cavalo...", 3)
+    else
+        Library:Notify("Falha ao iniciar teleporte pro cavalo!", 4)
+    end
 end
 
--- F desmontar + Space re-sit
 UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
     if input.KeyCode == Enum.KeyCode.F then
@@ -594,7 +620,7 @@ local function setHardProtection(state)
 end
 
 -- ============================================================
--- WALLBANG (Raycast + FindPartOnRay + GunHit + debug)
+-- WALLBANG AGRESSIVO v4 (Raycast + FindPartOnRay + Spherecast/Blockcast + Gun remotes + debug)
 -- ============================================================
 local WallbangReentrant = false
 
@@ -613,6 +639,7 @@ local function findNearestEnemyPart()
     local myChar = LocalPlayer.Character
     local myRoot = getRoot(myChar)
     if not myRoot then return nil end
+
     for _, p in ipairs(Players:GetPlayers()) do
         if p ~= LocalPlayer and p.Character then
             local r = getRoot(p.Character)
@@ -625,7 +652,63 @@ local function findNearestEnemyPart()
             end
         end
     end
+
+    -- Também considera animais próximos
+    local animalsFolder = Workspace:FindFirstChild("Animals")
+    if animalsFolder then
+        for _, a in ipairs(animalsFolder:GetDescendants()) do
+            if a:IsA("Model") and isAlive(a) then
+                local r = getRoot(a)
+                if r then
+                    local d = (myRoot.Position - r.Position).Magnitude
+                    if d < bestDist then
+                        bestDist = d
+                        bestPart = a:FindFirstChild("Head") or r
+                    end
+                end
+            end
+        end
+    end
+
     return bestPart
+end
+
+local function isGunRelatedRemote(remote)
+    local name = tostring(remote):lower()
+    local patterns = {"gun","shoot","bullet","fire","hit","shot","damage","weapon","pistol","rifle","revolver","shotgun","projectile","attack","kill","hurt"}
+    for _, pat in ipairs(patterns) do
+        if name:find(pat) then return true end
+    end
+    local parent = remote.Parent
+    if parent then
+        local pn = parent.Name:lower()
+        if parent:IsA("Tool") or pn:find("gun") or pn:find("weapon") or pn:find("pistol") or pn:find("rifle") or pn:find("revolver") or pn:find("shotgun") or pn:find("bow") then
+            return true
+        end
+    end
+    return false
+end
+
+local function debugPrintArgs(prefix, method, self, ...)
+    if tick() >= State.DebugCaptureUntil then return end
+    local args = {...}
+    print(prefix .. " method=" .. tostring(method) .. " self=" .. tostring(self) .. " nargs=" .. #args)
+    for i, arg in ipairs(args) do
+        local desc = typeof(arg)
+        if typeof(arg) == "Instance" then desc = desc .. " -> " .. arg:GetFullName()
+        elseif typeof(arg) == "table" then
+            desc = desc .. " {"
+            local kc = 0
+            for k, v in pairs(arg) do
+                if kc < 6 then desc = desc .. tostring(k) .. "=" .. typeof(v) .. " "; kc = kc + 1 end
+            end
+            desc = desc .. "}"
+        elseif typeof(arg) == "Vector3" then desc = desc .. " = (" .. tostring(math.floor(arg.X)) .. "," .. tostring(math.floor(arg.Y)) .. "," .. tostring(math.floor(arg.Z)) .. ")"
+        elseif typeof(arg) == "CFrame" then desc = desc .. " = (" .. tostring(math.floor(arg.Position.X)) .. "," .. tostring(math.floor(arg.Position.Y)) .. "," .. tostring(math.floor(arg.Position.Z)) .. ")"
+        elseif typeof(arg) == "Ray" then desc = desc .. " = Origin(" .. tostring(math.floor(arg.Origin.X)) .. "," .. tostring(math.floor(arg.Origin.Y)) .. "," .. tostring(math.floor(arg.Origin.Z)) .. ") Dir(" .. tostring(math.floor(arg.Direction.X)) .. "," .. tostring(math.floor(arg.Direction.Y)) .. "," .. tostring(math.floor(arg.Direction.Z)) .. ")"
+        else desc = desc .. " = " .. tostring(arg) end
+        print("   [" .. i .. "] " .. desc)
+    end
 end
 
 local function installWallbangHooks()
@@ -645,8 +728,15 @@ local function installWallbangHooks()
 
             local method = getnamecallmethod()
 
+            -- Debug capture independente do wallbang
+            if tick() < State.DebugCaptureUntil then
+                if method == "Raycast" or method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist" or method == "Spherecast" or method == "Blockcast" or method == "FireServer" or method == "InvokeServer" then
+                    debugPrintArgs("[CAPTURE]", method, self, ...)
+                end
+            end
+
             if Config.Wallbang then
-                -- 1) Workspace:Raycast
+                -- 1) Raycast
                 if method == "Raycast" then
                     local args = {...}
                     local origin, direction = args[1], args[2]
@@ -659,9 +749,7 @@ local function installWallbangHooks()
                 end
 
                 -- 2) FindPartOnRay / WithIgnoreList / WithWhitelist
-                if method == "FindPartOnRay"
-                   or method == "FindPartOnRayWithIgnoreList"
-                   or method == "FindPartOnRayWithWhitelist" then
+                if method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist" then
                     local args = {...}
                     local ray = args[1]
                     if typeof(ray) == "Ray" then
@@ -678,32 +766,27 @@ local function installWallbangHooks()
                     end
                 end
 
-                -- 3) GunHit / FireServer / InvokeServer remotes
+                -- 3) Spherecast / Blockcast
+                if method == "Spherecast" or method == "Blockcast" then
+                    local args = {...}
+                    local origin, direction = args[1], args[2]
+                    -- Spherecast(origin, radius, direction, params) / Blockcast(origin, size, direction, params)
+                    local newParams = RaycastParams.new()
+                    newParams.FilterType = Enum.RaycastFilterType.Include
+                    newParams.FilterDescendantsInstances = buildAggressiveIncludeList()
+                    newParams.IgnoreWater = true
+                    newParams.RespectCanCollide = false
+                    if method == "Spherecast" then
+                        return oldNamecall(self, args[1], args[2], args[3], newParams)
+                    else
+                        return oldNamecall(self, args[1], args[2], args[3], newParams)
+                    end
+                end
+
+                -- 4) Remotes de arma
                 if method == "FireServer" or method == "InvokeServer" then
-                    local name = tostring(self):lower()
-                    local isGunRemote = name:find("gunhit") or name:find("shoot")
-                        or name:find("bullet") or name:find("firegun")
-                        or name:find("hitreg") or name:find("registerhit")
-                        or name:find("damage") or name:find("takehit")
-                        or name:find("hit")
-
-                    if isGunRemote then
+                    if isGunRelatedRemote(self) then
                         local args = {...}
-                        print("[WALLBANG] >>> Remote fired:", tostring(self))
-                        print("[WALLBANG]     method:", method, "args:", #args)
-                        for i, arg in ipairs(args) do
-                            local desc = typeof(arg)
-                            if typeof(arg) == "Instance" then desc = desc .. " -> " .. arg:GetFullName()
-                            elseif typeof(arg) == "table" then desc = desc .. " (keys: "
-                                local kcount = 0
-                                for k, v in pairs(arg) do
-                                    if kcount < 5 then desc = desc .. tostring(k) .. "=" .. typeof(v) .. " "; kcount = kcount + 1 end
-                                end
-                                desc = desc .. ")"
-                            else desc = desc .. " = " .. tostring(arg) end
-                            print("[WALLBANG]     ["..i.."]", desc)
-                        end
-
                         local target = findNearestEnemyPart()
                         if target then
                             local replaced = false
@@ -718,12 +801,13 @@ local function installWallbangHooks()
                                             arg[k] = target.Position; replaced = true
                                         end
                                     end
-                                elseif typeof(arg) == "Vector3" and i > 1 then
+                                elseif typeof(arg) == "Vector3" and i >= 2 then
                                     args[i] = target.Position; replaced = true
                                 end
                             end
-                            print("[WALLBANG]     replaced:", replaced, "target:", target:GetFullName())
-                            return oldNamecall(self, table.unpack(args))
+                            if replaced then
+                                return oldNamecall(self, table.unpack(args))
+                            end
                         end
                     end
                 end
@@ -740,7 +824,7 @@ local function setWallbang(state)
     Config.Wallbang = state
     if state then
         installWallbangHooks()
-        Library:Notify("Wallbang ativado — abra F9 e atire pra ver debug no console", 5)
+        Library:Notify("Wallbang v4 ativado — Raycast/Spherecast/Blockcast + Gun remotes", 4)
     else
         Library:Notify("Wallbang desativado.", 2)
     end
@@ -1039,7 +1123,7 @@ RunService.Heartbeat:Connect(function()
 end)
 
 -- ============================================================
--- SAFE TELEPORT (definido com assignment para usar forward declaration)
+-- SAFE TELEPORT (forward-assigned)
 -- ============================================================
 local Teleport = {Active = false, Connection = nil}
 
@@ -1142,7 +1226,7 @@ safeTeleport = function(targetCFrame, speed, trackFn)
 end
 
 -- ============================================================
--- SAFE GOTO (agora com safeTeleport já disponível)
+-- SAFE GOTO
 -- ============================================================
 safeGoto = function(targetRoot)
     if not targetRoot or not targetRoot.Parent then return false, "Alvo invalido" end
@@ -1223,7 +1307,7 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
 end)
 
 -- ============================================================
--- AIMBOT
+-- AIMBOT (FIX: Auto mira em TODO MUNDO)
 -- ============================================================
 local function updateAimbot()
     if not Config.AimbotPlayers and not Config.AimbotAnimals then State.LockedTarget = nil; return end
@@ -1234,24 +1318,22 @@ local function updateAimbot()
     if not char or not Camera then State.LockedTarget = nil; return end
     local myRoot = getRoot(char)
     if not myRoot then State.LockedTarget = nil; return end
-    local localTeam = getTeamType(LocalPlayer)
+
     local bestModel, bestRoot, bestDist = nil, nil, Config.MaxDistance
 
     if Config.AimbotPlayers then
         for _, p in ipairs(Players:GetPlayers()) do
             if p ~= LocalPlayer and isAlive(p.Character) then
-                local teamType = getTeamType(p)
                 local skip = false
-                if teamType == "Neutral" then skip = true end
-                if not skip then
-                    if Config.MyTeam == "Cowboy" then
-                        if teamType ~= "Cowboy" then skip = true end
-                    elseif Config.MyTeam == "Outlaw" then
-                        if teamType ~= "Outlaw" then skip = true end
-                    else
-                        if Config.TeamCheck and localTeam ~= "Neutral" and teamType == localTeam then skip = true end
-                    end
+                if Config.MyTeam == "Cowboy" then
+                    if getTeamType(p) ~= "Cowboy" then skip = true end
+                elseif Config.MyTeam == "Outlaw" then
+                    if getTeamType(p) ~= "Outlaw" then skip = true end
+                else
+                    -- AUTO: mira em TODOS os jogadores (ignora time / Neutral / TeamCheck)
+                    skip = false
                 end
+
                 if not skip then
                     local r = getRoot(p.Character)
                     if r then
@@ -1703,16 +1785,25 @@ CombatLeft:AddSlider("AimbotSmooth", {Text = "Suavizacao", Default = 1, Min = 0.
 CombatLeft:AddSlider("AimbotDistance", {Text = "Distancia Max", Default = 300, Min = 50, Max = 2000, Rounding = 0, Callback = function(v) Config.MaxDistance = v end})
 
 CombatRight:AddToggle("Wallbang", {
-    Text = "Wallbang (Raycast + GunHit + debug)",
+    Text = "Wallbang v4 (Raycast + Spherecast + Gun)",
     Default = false,
-    Tooltip = "Ativa hook de Raycast + GunHit. Abra F9 e atire para ver debug.",
+    Tooltip = "Hook agressivo + debug. Abra F9 ao atirar.",
     Callback = function(v) setWallbang(v) end
 })
 CombatRight:AddButton({
-    Text = "Debug: Listar Remotes de Gun/Hit",
-    Tooltip = "Lista no console (F9) todos os remotes relevantes",
+    Text = "Debug: Capturar Tiro (5s)",
+    Tooltip = "Ativa por 5s captura de Raycast/Remotes no F9. Ative, atire e veja o log.",
     Func = function()
-        print("=== REMOTES DE GUN/HIT ===")
+        State.DebugCaptureUntil = tick() + 5
+        installWallbangHooks()
+        Library:Notify("Captura ativa por 5s — atire agora e veja F9!", 5)
+    end
+})
+CombatRight:AddButton({
+    Text = "Debug: Listar Remotes de Arma",
+    Tooltip = "Lista no F9 todos os remotes relacionados a armas",
+    Func = function()
+        print("=== REMOTES DE ARMA ===")
         local count = 0
         for _, container in ipairs({game:GetService("ReplicatedStorage"), Workspace}) do
             for _, obj in ipairs(container:GetDescendants()) do
@@ -1726,7 +1817,7 @@ CombatRight:AddButton({
             end
         end
         print("=== Total: " .. count .. " ===")
-        Library:Notify("Remotes listados no console (F9) — " .. count .. " encontrados", 5)
+        Library:Notify("Remotes listados no F9 — " .. count .. " encontrados", 5)
     end
 })
 
@@ -1808,7 +1899,7 @@ PlayerLeft:AddToggle("AntiFall", {
 
 PlayerRight:AddButton({
     Text = "Teleportar para o Meu Cavalo",
-    Tooltip = "Teleporta suavemente para cima do SEU cavalo (não monta)",
+    Tooltip = "Teleporta suavemente para o SEU cavalo (ou o mais próximo se não detectar dono)",
     Func = function() teleportToMyHorse() end
 })
 PlayerRight:AddButton({Text = "Desmontar", Func = function()
