@@ -1,8 +1,7 @@
 -- ============================================================
--- CHOCO HUB | Westbound — OBSIDIAN VERSION (FULL + FIX v12)
--- + Som no Join/Leave (140072726814802 / 93825347236067)
--- + Wallbang corrigido (aim-based target + spoof de dano)
--- + Anti-teleporte completo (Position, BulkMoveTo, jump-detect)
+-- CHOCO HUB | Westbound — OBSIDIAN VERSION (FULL + FIX v13)
+-- + Som no chat (79559653480628 em loop enquanto digita)
+-- + Wallbang sem congelar (cache de inimigos + filtro de ray)
 -- ============================================================
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -118,6 +117,10 @@ local State = {
     CharacterParts = {}, OriginalCanCollide = {}, NoclipApplied = false,
     OldAnti267Namecall = nil, Anti267Hooked = false,
     FlyHumanoid = nil, OldIndexHook = nil, FloorSpoofInstalled = false,
+    -- v13: cache wallbang
+    WallbangCache = {}, WallbangCacheTime = 0,
+    -- v13: chat sound
+    ChatTypingSound = nil,
 }
 
 local safeTeleport, stopTeleport, safeGoto, startDesync, stopDesync, destroyDesyncGhost
@@ -165,6 +168,74 @@ local function playSoundById(soundId)
     end
     task.delay(15, function() if s and s.Parent then s:Destroy() end end)
 end
+
+-- ============================================================
+-- v13: CHAT TYPING SOUND (loop enquanto digita)
+-- ============================================================
+local CHAT_TYPING_SOUND_ID = "79559653480628"
+
+local function startChatTypingSound()
+    if State.ScriptClosed then return end
+    if State.ChatTypingSound and State.ChatTypingSound.Parent then
+        if not State.ChatTypingSound.IsPlaying then
+            pcall(function() State.ChatTypingSound:Play() end)
+        end
+        return
+    end
+    local s = Instance.new("Sound")
+    s.Name = "ChocoChatTypingSound"
+    s.SoundId = "rbxassetid://" .. CHAT_TYPING_SOUND_ID
+    s.Looped = true
+    s.Volume = 2
+    local ok = pcall(function()
+        s.Parent = SoundService
+        SoundService:PlayLocalSound(s)
+    end)
+    if not ok or not s.Parent then
+        local cam = Workspace.CurrentCamera
+        if cam then s.Parent = cam else s.Parent = Workspace end
+        pcall(function() s:Play() end)
+    end
+    State.ChatTypingSound = s
+end
+
+local function stopChatTypingSound()
+    if State.ChatTypingSound then
+        pcall(function()
+            State.ChatTypingSound:Stop()
+            State.ChatTypingSound:Destroy()
+        end)
+        State.ChatTypingSound = nil
+    end
+end
+
+UserInputService.TextBoxFocused:Connect(function(textbox)
+    if State.ScriptClosed then return end
+    startChatTypingSound()
+end)
+UserInputService.TextBoxFocusReleased:Connect(function(textbox)
+    stopChatTypingSound()
+end)
+
+-- Fallback: heartbeat check (cobre casos onde events não disparam)
+task.spawn(function()
+    local wasTyping = false
+    while not State.ScriptClosed do
+        task.wait(0.1)
+        local focused = UserInputService:GetFocusedTextBox()
+        local isTyping = focused ~= nil
+        if isTyping then
+            if not wasTyping then
+                startChatTypingSound()
+            elseif State.ChatTypingSound and State.ChatTypingSound.Parent and not State.ChatTypingSound.IsPlaying then
+                pcall(function() State.ChatTypingSound:Play() end)
+            end
+        elseif wasTyping then
+            stopChatTypingSound()
+        end
+        wasTyping = isTyping
+    end
+end)
 
 -- ============================================================
 -- NOCLIP OTIMIZADO
@@ -260,7 +331,7 @@ local function matchesAnimalFilter(name, filter)
 end
 
 -- ============================================================
--- NOTIFY GUI (+ SONS v12)
+-- NOTIFY GUI
 -- ============================================================
 local function getTeamColor(teamType)
     if teamType == "Cowboy" then return Color3.fromRGB(0,150,255) end
@@ -292,7 +363,6 @@ local LEAVE_SOUND_ID = "93825347236067"
 
 local function showJoinLeaveToast(plr, action)
     if not Config.JoinLeaveNotify then return end
-    -- v12: toca som conforme ação
     if action == "Entrou" then playSoundById(JOIN_SOUND_ID)
     else playSoundById(LEAVE_SOUND_ID) end
     ensureNotifyGui()
@@ -342,7 +412,7 @@ Players.PlayerRemoving:Connect(function(plr)
 end)
 
 -- ============================================================
--- HORSE
+-- HORSE (mesma lógica do v12)
 -- ============================================================
 local function isHorseModel(obj)
     if not obj or not obj:IsA("Model") then return false end
@@ -459,7 +529,7 @@ task.spawn(function()
 end)
 
 -- ============================================================
--- HARD PROTECTION
+-- HARD PROTECTION (mesma coisa do v12)
 -- ============================================================
 local HardProtect = {Enabled = false, HooksInstalled = false, OldTakeDamage = nil, OldChangeState = nil, OldBreakJoints = nil, OldNewIndex = nil, Connections = {}}
 
@@ -587,109 +657,130 @@ installFloorMaterialSpoof = function()
 end
 
 -- ============================================================
--- WALLBANG v12 — AIM-BASED + SPOOF DE DANO
+-- v13: WALLBANG COM CACHE (sem congelar)
 -- ============================================================
 local WallbangReentrant = false
 
-local function buildWallbangTargets()
-    local list = {}; local seen = {}
-    local function add(m)
-        if m and m.Parent and not seen[m] then seen[m] = true; table.insert(list, m) end
+local function refreshWallbangCache()
+    local cache = {}
+    local seen = {}
+    local function addModel(m)
+        if not m or not m.Parent or seen[m] then return end
+        if m == LocalPlayer.Character or m == State.DesyncGhost then return end
+        seen[m] = true
+        local hum = m:FindFirstChildOfClass("Humanoid")
+        if not hum or hum.Health <= 0 then return end
+        local root = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart")
+        if not root then return end
+        local head = m:FindFirstChild("Head") or root
+        table.insert(cache, { model = m, root = root, target = head })
     end
+
     for _, p in ipairs(Players:GetPlayers()) do
-        if p ~= LocalPlayer and p.Character and p.Character ~= State.DesyncGhost then add(p.Character) end
+        if p ~= LocalPlayer and p.Character then addModel(p.Character) end
     end
+
     local animals = Workspace:FindFirstChild("Animals")
-    if animals then add(animals) end
-    for _, obj in ipairs(Workspace:GetChildren()) do
-        if obj:IsA("Model") and obj ~= LocalPlayer.Character and obj ~= State.DesyncGhost then
-            if obj:FindFirstChildOfClass("Humanoid") or obj:FindFirstChild("HumanoidRootPart") then add(obj) end
+    if animals then
+        for _, obj in ipairs(animals:GetChildren()) do
+            if obj:IsA("Model") then
+                addModel(obj)
+            elseif obj:IsA("Folder") then
+                for _, c in ipairs(obj:GetDescendants()) do
+                    if c:IsA("Model") then addModel(c) end
+                end
+            end
         end
     end
-    return list
+
+    for _, obj in ipairs(Workspace:GetChildren()) do
+        if obj:IsA("Model") and not seen[obj] and Players:GetPlayerFromCharacter(obj) == nil then
+            addModel(obj)
+        end
+    end
+
+    State.WallbangCache = cache
+    State.WallbangCacheTime = tick()
 end
 
--- v12: procura inimigo na direção da câmera (crosshair)
+local function ensureWallbangCache()
+    if tick() - State.WallbangCacheTime > 0.5 then
+        refreshWallbangCache()
+    end
+end
+
 local function findEnemyAimBased(origin)
+    ensureWallbangCache()
     local cam = Workspace.CurrentCamera
     if not cam then return nil end
     local lookDir = cam.CFrame.LookVector
-    local bestEnemy, bestScore = nil, math.huge
+    local bestEntry, bestScore = nil, math.huge
 
-    local function considerEnemy(model)
-        if not isAlive(model) then return end
-        if model == LocalPlayer.Character or model == State.DesyncGhost then return end
-        local root = getRoot(model)
-        if not root then return end
-        local toEnemy = root.Position - origin
-        local dist = toEnemy.Magnitude
-        if dist < 1 or dist > 1000 then return end
-        local dot = lookDir:Dot(toEnemy.Unit)
-        if dot > 0.92 then -- ~23 graus de tolerância
-            local score = (1 - dot) * 1000 + dist * 0.05
-            if score < bestScore then bestScore = score; bestEnemy = model end
+    for _, e in ipairs(State.WallbangCache) do
+        if e.root and e.root.Parent and e.target and e.target.Parent then
+            local toE = e.root.Position - origin
+            local dist = toE.Magnitude
+            if dist > 1 and dist <= 1000 then
+                local dot = lookDir:Dot(toE.Unit)
+                if dot > 0.92 then
+                    local score = (1 - dot) * 1000 + dist * 0.05
+                    if score < bestScore then
+                        bestScore = score
+                        bestEntry = e
+                    end
+                end
+            end
         end
     end
 
-    for _, p in ipairs(Players:GetPlayers()) do
-        if p ~= LocalPlayer and p.Character then considerEnemy(p.Character) end
-    end
-    local animalsFolder = Workspace:FindFirstChild("Animals")
-    if animalsFolder then
-        for _, a in ipairs(animalsFolder:GetDescendants()) do
-            if a:IsA("Model") then considerEnemy(a) end
-        end
-    end
-    return bestEnemy
+    return bestEntry
 end
 
 local function performWallbangRay(ray)
     if typeof(ray) ~= "Ray" then return nil end
     local origin = ray.Origin
-    if not origin then return nil end
+    local dir = ray.Direction
+    if not origin or not dir then return nil end
+    -- v13: filtra raycasts curtos (aim/proximity) e para baixo (chão)
+    if dir.Magnitude < 50 then return nil end
+    if dir.Unit.Y < -0.8 then return nil end
 
-    -- v12: prioriza inimigo na direção da câmera (crosshair)
-    local enemy = findEnemyAimBased(origin)
-    if not enemy then
-        -- fallback: usa direção do ray (mas procura em aim cone mais aberto)
-        local dir = ray.Direction
-        if dir.Magnitude > 0.001 then
-            local unitDir = dir.Unit
-            local bestEnemy, bestScore = nil, math.huge
-            for _, p in ipairs(Players:GetPlayers()) do
-                if p ~= LocalPlayer and p.Character then
-                    local r = getRoot(p.Character)
-                    if r then
-                        local toE = r.Position - origin
-                        local d = toE.Magnitude
-                        if d > 1 and d < 1000 then
-                            local dot = unitDir:Dot(toE.Unit)
-                            if dot > 0.85 then
-                                local score = (1 - dot) * 1000 + d * 0.05
-                                if score < bestScore then bestScore = score; bestEnemy = p.Character end
-                            end
-                        end
+    ensureWallbangCache()
+    if #State.WallbangCache == 0 then return nil end
+
+    local entry = findEnemyAimBased(origin)
+    if not entry then
+        local unitDir = dir.Unit
+        local bestEntry, bestScore = nil, math.huge
+        for _, e in ipairs(State.WallbangCache) do
+            if e.root and e.root.Parent then
+                local toE = e.root.Position - origin
+                local d = toE.Magnitude
+                if d > 1 and d < 1000 then
+                    local dot = unitDir:Dot(toE.Unit)
+                    if dot > 0.85 then
+                        local score = (1 - dot) * 1000 + d * 0.05
+                        if score < bestScore then bestScore = score; bestEntry = e end
                     end
                 end
             end
-            enemy = bestEnemy
         end
+        entry = bestEntry
     end
-    if not enemy then return nil end
+    if not entry then return nil end
 
-    local targetPart = enemy:FindFirstChild("Head") or enemy:FindFirstChild("HumanoidRootPart") or enemy.PrimaryPart or enemy:FindFirstChildWhichIsA("BasePart")
-    if not targetPart then return nil end
+    local targetPart = entry.target
+    if not targetPart or not targetPart.Parent then return nil end
 
-    -- v12: raio direto da origem até o inimigo, Include só no personagem dele
     local dirToEnemy = targetPart.Position - origin
     if dirToEnemy.Magnitude < 0.001 then return nil end
-    -- Garante que o raio seja longo o suficiente (pelo menos 500 studs de folga)
     local rayLen = math.max(dirToEnemy.Magnitude + 5, 50)
 
     local newParams = RaycastParams.new()
     newParams.FilterType = Enum.RaycastFilterType.Include
-    newParams.FilterDescendantsInstances = { enemy }
-    newParams.IgnoreWater = true; newParams.RespectCanCollide = false
+    newParams.FilterDescendantsInstances = { entry.model }
+    newParams.IgnoreWater = true
+    newParams.RespectCanCollide = false
 
     WallbangReentrant = true
     local result = Workspace:Raycast(origin, dirToEnemy.Unit * rayLen, newParams)
@@ -718,28 +809,23 @@ local function isDamageRemote(remote)
     return false
 end
 
--- v12: spoof para WALLBANG — usa posição do inimigo para o servidor aceitar
 local function spoofWallbangArgs(args)
     local cam = Workspace.CurrentCamera; if not cam then return nil end
     local origin = cam.CFrame.Position
-    local enemy = findEnemyAimBased(origin)
-    if not enemy then return nil end
-    local targetPart = enemy:FindFirstChild("Head") or enemy:FindFirstChild("HumanoidRootPart") or enemy.PrimaryPart or enemy:FindFirstChildWhichIsA("BasePart")
-    if not targetPart then return nil end
+    local entry = findEnemyAimBased(origin)
+    if not entry then return nil end
+    local targetPart = entry.target
+    if not targetPart or not targetPart.Parent then return nil end
 
-    local spoofPos = targetPart.Position - Vector3.new(0, 0, 0) -- em cima do inimigo
-    local spoofDir = Vector3.new(0.1, 0, 0) -- direção minúscula
-
+    local spoofPos = targetPart.Position
+    local spoofDir = Vector3.new(0.1, 0, 0)
     local changed = false
     local newArgs = {}
     for i, arg in ipairs(args) do
         local newArg = arg; local t = typeof(arg)
         if t == "Vector3" then
-            if arg.Magnitude > 5 then
-                newArg = spoofPos; changed = true
-            elseif arg.Magnitude > 0.01 then
-                newArg = spoofDir; changed = true
-            end
+            if arg.Magnitude > 5 then newArg = spoofPos; changed = true
+            elseif arg.Magnitude > 0.01 then newArg = spoofDir; changed = true end
         elseif t == "Ray" then
             newArg = Ray.new(spoofPos, spoofDir); changed = true
         elseif t == "CFrame" then
@@ -751,11 +837,8 @@ local function spoofWallbangArgs(args)
                 if vt == "Vector3" then
                     if v.Magnitude > 5 then nv = spoofPos; copied = true
                     elseif v.Magnitude > 0.01 then nv = spoofDir; copied = true end
-                elseif vt == "Ray" then
-                    nv = Ray.new(spoofPos, spoofDir); copied = true
-                elseif vt == "CFrame" then
-                    nv = CFrame.new(spoofPos); copied = true
-                end
+                elseif vt == "Ray" then nv = Ray.new(spoofPos, spoofDir); copied = true
+                elseif vt == "CFrame" then nv = CFrame.new(spoofPos); copied = true end
                 newTable[k] = nv
             end
             if copied then newArg = newTable; changed = true end
@@ -842,12 +925,10 @@ installNamecallHook = function()
                 return realState
             end
 
-            -- v12: bloqueia PivotTo / SetPrimaryPartCFrame no char durante Fly/Desync
             if method == "PivotTo" or method == "SetPrimaryPartCFrame" then
                 if (Config.FlyEnabled or Config.DesyncEnabled) and self == LocalPlayer.Character then return end
             end
 
-            -- v12: bloqueia BulkMoveTo no Workspace que afete o player
             if method == "BulkMoveTo" then
                 if (Config.FlyEnabled or Config.DesyncEnabled) then
                     local args = {...}
@@ -855,7 +936,7 @@ installNamecallHook = function()
                     if typeof(parts) == "table" then
                         for _, p in ipairs(parts) do
                             if typeof(p) == "Instance" and p:IsDescendantOf(LocalPlayer.Character) then
-                                return -- bloqueia
+                                return
                             end
                         end
                     end
@@ -873,7 +954,7 @@ installNamecallHook = function()
                 if method == "Raycast" then
                     local args = {...}
                     local origin, direction = args[1], args[2]
-                    if typeof(origin) == "Vector3" then
+                    if typeof(origin) == "Vector3" and typeof(direction) == "Vector3" then
                         local wallHit = performWallbangRay(Ray.new(origin, direction))
                         if wallHit then return wallHit end
                     end
@@ -881,7 +962,6 @@ installNamecallHook = function()
                 end
             end
 
-            -- v12: spoof de dano em remote durante Desync OU Wallbang
             if (Config.DesyncEnabled or Config.Wallbang) and (method == "FireServer" or method == "InvokeServer") then
                 if isDamageRemote(self) then
                     local args = {...}
@@ -902,8 +982,11 @@ local function setWallbang(state)
     Config.Wallbang = state
     if state then
         installNamecallHook()
-        Library:Notify("Wallbang v12 ativado — aim-based target + spoof de dano. Abra F9 e atire pra testar.", 5)
-    else Library:Notify("Wallbang desativado.", 2) end
+        refreshWallbangCache() -- v13: pré-aquece o cache
+        Library:Notify("Wallbang v13 ativado — cache de inimigos (sem congelar). Abra F9 se quiser debug.", 5)
+    else
+        Library:Notify("Wallbang desativado.", 2)
+    end
 end
 
 -- ============================================================
@@ -946,7 +1029,7 @@ local function enforceFallProtection()
 end
 
 -- ============================================================
--- FLY AGRESSIVO v12
+-- FLY (mesma coisa v12)
 -- ============================================================
 local FlyKeys = {W=false, A=false, S=false, D=false, E=false, Shift=false, Space=false}
 
@@ -1123,7 +1206,7 @@ UserInputService.InputEnded:Connect(function(input)
 end)
 
 -- ============================================================
--- DESYNC + GHOST (mesma coisa do v11)
+-- DESYNC (mesma coisa do v12, resumida)
 -- ============================================================
 destroyDesyncGhost = function()
     if State.DesyncGhost then pcall(function() State.DesyncGhost:Destroy() end); State.DesyncGhost = nil end
@@ -1441,7 +1524,7 @@ local function setBestBestBestAntiKick(state)
 end
 
 -- ============================================================
--- ANTI INPUT (v12 — bloqueia CFrame + Position)
+-- ANTI INPUT
 -- ============================================================
 local AntiInput = {Enabled = false, OldNewIndex = nil, OldPivotTo = nil, OldSetPrimaryPartCFrame = nil, Hooked = false}
 
@@ -1455,9 +1538,8 @@ local function installAntiInputHooks()
             mt.__newindex = newcclosure(function(self, key, value)
                 if State.ScriptClosed then return end
                 if AntiInput.Enabled and not checkcaller() then
-                    -- v12: bloqueia CFrame E Position no HRP durante Fly/Desync
                     if (key == "CFrame" or key == "Position") and self:IsA("BasePart") and self.Name == "HumanoidRootPart" and self.Parent == LocalPlayer.Character then
-                        if Config.FlyEnabled or Config.DesyncEnabled then return end -- bloqueia teleport do jogo
+                        if Config.FlyEnabled or Config.DesyncEnabled then return end
                         if State.ManualReset or State.Teleporting then return AntiInput.OldNewIndex(self, key, value) end
                         local hum = self.Parent:FindFirstChildOfClass("Humanoid")
                         if hum and hum.Health <= 0 then return AntiInput.OldNewIndex(self, key, value) end
@@ -1488,7 +1570,6 @@ local function setAntiInput(state)
     else State.LastSafePosition = nil end
 end
 
--- v12: Heartbeat com jump-detect ativo durante Fly/Desync
 RunService.Heartbeat:Connect(function(dt)
     if State.ScriptClosed then return end
     if not AntiInput.Enabled then return end
@@ -1501,11 +1582,10 @@ RunService.Heartbeat:Connect(function(dt)
     if State.Teleporting or State.ManualReset then State.LastSafePosition = root.Position; return end
 
     if Config.FlyEnabled or Config.DesyncEnabled then
-        -- v12: durante Fly/Desync, usa velocity * dt para detectar saltos anormais
         if State.LastSafePosition then
             local actualDist = (root.Position - State.LastSafePosition).Magnitude
             local velMag = root.Velocity.Magnitude
-            local expectedDist = math.max(velMag * dt * 3, 8) -- 3x safety, min 8 studs
+            local expectedDist = math.max(velMag * dt * 3, 8)
             if actualDist > expectedDist then
                 pcall(function() root.CFrame = CFrame.new(State.LastSafePosition) end)
             end
@@ -1515,8 +1595,7 @@ RunService.Heartbeat:Connect(function(dt)
     end
 
     if State.LastSafePosition then
-        local currentPos = root.Position
-        local distance = (currentPos - State.LastSafePosition).Magnitude
+        local distance = (root.Position - State.LastSafePosition).Magnitude
         if distance > (Config.AntiInputMaxDistance * 1.5) then
             pcall(function() root.CFrame = CFrame.new(State.LastSafePosition) end)
             return
@@ -1526,7 +1605,7 @@ RunService.Heartbeat:Connect(function(dt)
 end)
 
 -- ============================================================
--- SAFE TELEPORT / GOTO (compacto, mesma coisa do v11)
+-- SAFE TELEPORT / GOTO
 -- ============================================================
 local Teleport = {Active = false, Connection = nil}
 stopTeleport = function()
@@ -1686,7 +1765,7 @@ end)
 
 -- ============================================================
 -- AIMBOT / ESP / TP ANIMAL / WALKFLING / DAY-NIGHT / XRAY
--- (mesma lógica do v11, compacto)
+-- (mesma lógica do v12)
 -- ============================================================
 local function updateAimbot()
     if State.ScriptClosed then return end
@@ -2101,7 +2180,6 @@ local Tabs = {
 -- COMBAT
 local CombatLeft  = Tabs.Combat:AddLeftGroupbox("Aimbot")
 local CombatRight = Tabs.Combat:AddRightGroupbox("Wallbang")
-
 CombatLeft:AddToggle("AimbotPlayers", {Text = "Aimbot Jogadores", Default = false, Callback = function(v) Config.AimbotPlayers = v end})
 CombatLeft:AddToggle("AimbotAnimals", {Text = "Aimbot Animais", Default = false, Callback = function(v) Config.AimbotAnimals = v end})
 CombatLeft:AddToggle("TeamCheck", {Text = "Team Check", Default = true, Callback = function(v) Config.TeamCheck = v end})
@@ -2111,8 +2189,7 @@ CombatLeft:AddDropdown("AimMode", {Text = "Modo de Mira", Values = {"Auto-Lock",
 CombatLeft:AddSlider("AimbotFOV", {Text = "FOV", Default = 350, Min = 20, Max = 800, Rounding = 0, Callback = function(v) Config.FOV = v end})
 CombatLeft:AddSlider("AimbotSmooth", {Text = "Suavizacao", Default = 1, Min = 0.05, Max = 1, Rounding = 2, Callback = function(v) Config.Smoothness = v end})
 CombatLeft:AddSlider("AimbotDistance", {Text = "Distancia Max", Default = 500, Min = 50, Max = 3000, Rounding = 0, Callback = function(v) Config.MaxDistance = v end})
-
-CombatRight:AddToggle("Wallbang", {Text = "Wallbang v12 (aim-based + spoof)", Default = false, Tooltip = "Atravessa paredes. Mira na direção do crosshair + spoof de dano.", Callback = function(v) setWallbang(v) end})
+CombatRight:AddToggle("Wallbang", {Text = "Wallbang v13 (cache, sem congelar)", Default = false, Tooltip = "Atravessa paredes. Cache de inimigos evita travar.", Callback = function(v) setWallbang(v) end})
 CombatRight:AddButton({Text = "Debug: Capturar Tiro (5s)", Func = function() installNamecallHook(); State.DebugCaptureUntil = tick() + 5; Library:Notify("Captura 5s ativada", 5) end})
 CombatRight:AddButton({Text = "Debug: Listar Remotes de Arma", Func = function()
     print("=== REMOTES DE ARMA ==="); local count = 0
@@ -2147,45 +2224,40 @@ PlayerLeft:AddToggle("SpeedHack", {Text = "Speed Hack", Default = false, Callbac
 PlayerLeft:AddSlider("SpeedValue", {Text = "Velocidade", Default = 60, Min = 16, Max = 60, Rounding = 0, Callback = function(v) Config.SpeedValue = v end})
 PlayerLeft:AddToggle("JumpPower", {Text = "Jump Power", Default = false, Callback = function(v) Config.JumpEnabled = v end})
 PlayerLeft:AddSlider("JumpValue", {Text = "Altura do Pulo", Default = 120, Min = 50, Max = 500, Rounding = 0, Callback = function(v) Config.JumpValue = v end})
-PlayerLeft:AddToggle("Fly", {
-    Text = "Fly AGRESSIVO v12 [E sobe | SHIFT desce]",
-    Default = false,
-    Tooltip = "Spoof FloorMaterial/GetState + FlyGround 50x50 + anti-teleporte",
-    Callback = function(v)
-        Config.FlyEnabled = v
-        if v then
-            State.AimHeld = false; setHardProtection(true)
-            installFloorMaterialSpoof(); enforceFlyProtection(); startFly()
-            local char = LocalPlayer.Character
-            local hum = char and char:FindFirstChildOfClass("Humanoid")
-            if hum then State.FlyHumanoid = hum; ensureCameraOnHumanoid(hum) end
-            Library:Notify("Fly v12 ativado!", 5)
-        else
-            stopFly()
-            local char = LocalPlayer.Character
-            if char then
-                local hum = char:FindFirstChildOfClass("Humanoid")
-                if hum then
-                    ensureCameraOnHumanoid(hum)
-                    if not Config.DesyncEnabled and not Config.AntiFallAll then
-                        local origMax = (hum.MaxHealth < 1e8) and hum.MaxHealth or 100
-                        pcall(function()
-                            hum.MaxHealth = origMax; hum.Health = origMax
-                            hum.BreakJointsOnDeath = true; hum.RequiresNeck = true
-                            hum:SetStateEnabled(Enum.HumanoidStateType.Dead, true)
-                            hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
-                            hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, true)
-                            hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, true)
-                            hum:SetStateEnabled(Enum.HumanoidStateType.Physics, true)
-                            hum:SetStateEnabled(Enum.HumanoidStateType.Freefall, true)
-                        end)
-                        HardProtect.Enabled = false
-                    end
+PlayerLeft:AddToggle("Fly", {Text = "Fly AGRESSIVO v12 [E sobe | SHIFT desce]", Default = false, Tooltip = "Spoof FloorMaterial/GetState + FlyGround 50x50 + anti-teleporte", Callback = function(v)
+    Config.FlyEnabled = v
+    if v then
+        State.AimHeld = false; setHardProtection(true)
+        installFloorMaterialSpoof(); enforceFlyProtection(); startFly()
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum then State.FlyHumanoid = hum; ensureCameraOnHumanoid(hum) end
+        Library:Notify("Fly v12 ativado!", 5)
+    else
+        stopFly()
+        local char = LocalPlayer.Character
+        if char then
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            if hum then
+                ensureCameraOnHumanoid(hum)
+                if not Config.DesyncEnabled and not Config.AntiFallAll then
+                    local origMax = (hum.MaxHealth < 1e8) and hum.MaxHealth or 100
+                    pcall(function()
+                        hum.MaxHealth = origMax; hum.Health = origMax
+                        hum.BreakJointsOnDeath = true; hum.RequiresNeck = true
+                        hum:SetStateEnabled(Enum.HumanoidStateType.Dead, true)
+                        hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
+                        hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, true)
+                        hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, true)
+                        hum:SetStateEnabled(Enum.HumanoidStateType.Physics, true)
+                        hum:SetStateEnabled(Enum.HumanoidStateType.Freefall, true)
+                    end)
+                    HardProtect.Enabled = false
                 end
             end
         end
     end
-})
+end})
 PlayerLeft:AddSlider("FlySpeed", {Text = "Velocidade do Fly", Default = 80, Min = 20, Max = 300, Rounding = 0, Callback = function(v) Config.FlySpeed = v end})
 PlayerLeft:AddToggle("Noclip", {Text = "Noclip (otimizado)", Default = false, Callback = function(v) Config.Noclip = v end})
 PlayerLeft:AddToggle("AntiFall", {Text = "Anti Fall", Default = false, Callback = function(v)
@@ -2351,6 +2423,7 @@ installFloorMaterialSpoof()
 local function closeScript()
     if State.ScriptClosed then return end
     State.ScriptClosed = true
+    stopChatTypingSound()
     if State.DesyncConnection then pcall(function() State.DesyncConnection:Disconnect() end) end
     if State.FlyConnection then pcall(function() State.FlyConnection:Disconnect() end) end
     if Teleport.Connection then pcall(function() Teleport.Connection:Disconnect() end) end
