@@ -1,5 +1,6 @@
 -- ============================================================
--- CHOCO HUB | Westbound — OBSIDIAN VERSION (FULL + FIX v5)
+-- CHOCO HUB | Westbound — OBSIDIAN VERSION (FULL + FIX v6)
+-- + Desync real-time + Ghost | Wallbang corrigido
 -- ============================================================
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -114,6 +115,7 @@ local Config = {
     TeleportSpeed = 350, GotoTarget = nil,
     ForceDay = false, ForceNight = false,
     CameraFOV = 70, AnimalTPRarity = "Legendary",
+    DesyncEnabled = false,
 }
 
 local State = {
@@ -131,12 +133,20 @@ local State = {
     RaycastHookInstalled = false, WallbangInstalled = false,
     NotifyGui = nil, NotifyContainer = nil,
     DebugCaptureUntil = 0,
+    -- Desync states
+    DesyncConnection = nil,
+    DesyncGhost = nil,
+    DesyncServerCFrame = nil,
+    DesyncVelY = 0,
+    DesyncGrounded = false,
 }
 
--- Forward declarations
 local safeTeleport
 local stopTeleport
 local safeGoto
+local startDesync
+local stopDesync
+local destroyDesyncGhost
 
 -- ============================================================
 -- BASIC HELPERS
@@ -375,7 +385,7 @@ Players.PlayerRemoving:Connect(function(plr)
 end)
 
 -- ============================================================
--- HORSE SYSTEM (melhor detecção + fallback)
+-- HORSE SYSTEM
 -- ============================================================
 local function isHorseModel(obj)
     if not obj or not obj:IsA("Model") then return false end
@@ -459,14 +469,12 @@ local function teleportToMyHorse()
             return
         end
     end
-
     local char = LocalPlayer.Character
     if not char then Library:Notify("Personagem nao encontrado!", 3); return end
     local root = getRoot(char)
     if not root then Library:Notify("Root nao encontrado!", 3); return end
     local horseRoot = getRoot(myHorse)
     if not horseRoot then Library:Notify("Cavalo sem Root!", 3); return end
-
     local targetCF = horseRoot.CFrame + Vector3.new(0, 4, 0)
     local started = safeTeleport(targetCF, Config.TeleportSpeed, function()
         if myHorse and myHorse.Parent then
@@ -475,7 +483,6 @@ local function teleportToMyHorse()
         end
         return nil
     end)
-
     if started then
         Library:Notify("Teleportando para o seu cavalo...", 3)
     else
@@ -619,41 +626,42 @@ local function setHardProtection(state)
 end
 
 -- ============================================================
--- WALLBANG v5 (baseado no F9: FindPartOnRayWithIgnoreList)
--- Inclui TODOS os alvos vivos (Players, Animals, NPCs/Humanoides,
--- Cavalos, etc) e ignora paredes/terreno/fences completamente.
+-- WALLBANG v6 — CORRIGIDO (não quebra arma!)
+-- Usa FindPartOnRayWithIgnoreList com fallback para o comportamento normal
 -- ============================================================
 local WallbangReentrant = false
-local WallbangTargets = {}
 
-task.spawn(function()
-    while true do
-        task.wait(0.5)
-        if Config.Wallbang then
-            local list = {}
-            local seen = {}
-            local function add(m)
-                if m and m.Parent and not seen[m] then
-                    seen[m] = true
-                    table.insert(list, m)
-                end
-            end
-            for _, p in ipairs(Players:GetPlayers()) do
-                if p ~= LocalPlayer and p.Character then add(p.Character) end
-            end
-            local animals = Workspace:FindFirstChild("Animals")
-            if animals then add(animals) end
-            for _, d in ipairs(Workspace:GetDescendants()) do
-                if d:IsA("Model") and d ~= LocalPlayer.Character then
-                    if d:FindFirstChildOfClass("Humanoid") or d:FindFirstChild("HumanoidRootPart") or isHorseModel(d) then
-                        add(d)
-                    end
-                end
-            end
-            WallbangTargets = list
+local function buildWallbangTargets()
+    local list = {}
+    local seen = {}
+
+    local function add(m)
+        if m and m.Parent and not seen[m] then
+            seen[m] = true
+            table.insert(list, m)
         end
     end
-end)
+
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer and p.Character and p.Character ~= State.DesyncGhost then
+            add(p.Character)
+        end
+    end
+
+    local animals = Workspace:FindFirstChild("Animals")
+    if animals then add(animals) end
+
+    -- Adiciona modelos com Humanoid / RootPart fora de Players (NPCs, etc)
+    for _, obj in ipairs(Workspace:GetChildren()) do
+        if obj:IsA("Model") and obj ~= LocalPlayer.Character and obj ~= State.DesyncGhost then
+            if obj:FindFirstChildOfClass("Humanoid") or obj:FindFirstChild("HumanoidRootPart") then
+                add(obj)
+            end
+        end
+    end
+
+    return list
+end
 
 local function findNearestEnemyPart()
     local bestPart, bestDist = nil, math.huge
@@ -672,35 +680,22 @@ local function findNearestEnemyPart()
             end
         end
     end
-    for _, m in ipairs(WallbangTargets) do
-        if m and m.Parent and m ~= myChar and not Players:GetPlayerFromCharacter(m) then
-            local r = getRoot(m)
-            if r then
-                local d = (myRoot.Position - r.Position).Magnitude
-                if d < bestDist then
-                    bestDist = d
-                    bestPart = m:FindFirstChild("Head") or r
+    local animals = Workspace:FindFirstChild("Animals")
+    if animals then
+        for _, a in ipairs(animals:GetDescendants()) do
+            if a:IsA("Model") and isAlive(a) then
+                local r = getRoot(a)
+                if r then
+                    local d = (myRoot.Position - r.Position).Magnitude
+                    if d < bestDist then
+                        bestDist = d
+                        bestPart = a:FindFirstChild("Head") or r
+                    end
                 end
             end
         end
     end
     return bestPart
-end
-
-local function isGunRelatedRemote(remote)
-    local name = tostring(remote):lower()
-    local patterns = {"gun","shoot","bullet","fire","hit","shot","damage","weapon","pistol","rifle","revolver","shotgun","projectile","attack","kill","hurt"}
-    for _, pat in ipairs(patterns) do
-        if name:find(pat) then return true end
-    end
-    local parent = remote.Parent
-    if parent then
-        local pn = parent.Name:lower()
-        if parent:IsA("Tool") or pn:find("gun") or pn:find("weapon") or pn:find("pistol") or pn:find("rifle") or pn:find("revolver") or pn:find("shotgun") or pn:find("bow") then
-            return true
-        end
-    end
-    return false
 end
 
 local function debugPrintArgs(prefix, method, self, ...)
@@ -738,6 +733,44 @@ local function debugPrintArgs(prefix, method, self, ...)
     end
 end
 
+local function performWallbangRay(ray)
+    if typeof(ray) ~= "Ray" then return nil end
+    local dir = ray.Direction
+    if dir.Magnitude <= 0.001 then return nil end
+
+    -- Ignora raycasts verticais para baixo (checagem de chão / queda)
+    local unitDir = dir.Unit
+    if unitDir.Y < -0.8 then return nil end
+
+    local targets = buildWallbangTargets()
+    if #targets == 0 then return nil end
+
+    local maxRange = math.max(dir.Magnitude, 500)
+    local extendedDir = unitDir * maxRange
+
+    local newParams = RaycastParams.new()
+    newParams.FilterType = Enum.RaycastFilterType.Include
+    newParams.FilterDescendantsInstances = targets
+    newParams.IgnoreWater = true
+    newParams.RespectCanCollide = false
+
+    WallbangReentrant = true
+    local result = Workspace:Raycast(ray.Origin, extendedDir, newParams)
+    WallbangReentrant = false
+
+    if result and result.Instance then
+        -- Garante que não é o próprio player nem o ghost
+        if result.Instance:IsDescendantOf(LocalPlayer.Character) then
+            return nil
+        end
+        if State.DesyncGhost and result.Instance:IsDescendantOf(State.DesyncGhost) then
+            return nil
+        end
+        return result
+    end
+    return nil
+end
+
 local function installWallbangHooks()
     if State.WallbangInstalled then return end
     State.WallbangInstalled = true
@@ -756,96 +789,51 @@ local function installWallbangHooks()
             local method = getnamecallmethod()
 
             if tick() < State.DebugCaptureUntil then
-                if method == "Raycast" or method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist" or method == "Spherecast" or method == "Blockcast" or method == "FireServer" or method == "InvokeServer" then
+                if method == "Raycast" or method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist" then
                     debugPrintArgs("[CAPTURE]", method, self, ...)
                 end
             end
 
             if Config.Wallbang then
-                -- 1) FindPartOnRayWithIgnoreList (MÉTODO USADO PELO WESTBOUND NO F9)
+                -- 1) FindPartOnRayWithIgnoreList (método usado pelo Westbound no F9)
                 if method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRay" or method == "FindPartOnRayWithWhitelist" then
                     local args = {...}
                     local ray = args[1]
-                    if typeof(ray) == "Ray" then
-                        local direction = ray.Direction
-                        if direction.Magnitude > 0 then
-                            direction = direction.Unit * math.max(direction.Magnitude, 2000)
-                        end
-
-                        local newParams = RaycastParams.new()
-                        newParams.FilterType = Enum.RaycastFilterType.Include
-                        newParams.FilterDescendantsInstances = WallbangTargets
-                        newParams.IgnoreWater = true
-                        newParams.RespectCanCollide = false
-
-                        WallbangReentrant = true
-                        local result = Workspace:Raycast(ray.Origin, direction, newParams)
-                        WallbangReentrant = false
-
-                        if result then
-                            return result.Instance, result.Position, result.Normal, result.Material
-                        end
-                        return nil
+                    local wallHit = performWallbangRay(ray)
+                    if wallHit then
+                        return wallHit.Instance, wallHit.Position, wallHit.Normal, wallHit.Material
                     end
+                    -- Fallback: comportamento normal (parede/chão/nil) para não quebrar a arma!
+                    return oldNamecall(self, ...)
                 end
 
                 -- 2) Workspace:Raycast
                 if method == "Raycast" then
                     local args = {...}
                     local origin, direction = args[1], args[2]
-                    if typeof(direction) == "Vector3" and direction.Magnitude > 0 then
-                        direction = direction.Unit * math.max(direction.Magnitude, 2000)
-                    end
-                    local newParams = RaycastParams.new()
-                    newParams.FilterType = Enum.RaycastFilterType.Include
-                    newParams.FilterDescendantsInstances = WallbangTargets
-                    newParams.IgnoreWater = true
-                    newParams.RespectCanCollide = false
-                    return oldNamecall(self, origin, direction, newParams)
-                end
-
-                -- 3) Spherecast / Blockcast
-                if method == "Spherecast" or method == "Blockcast" then
-                    local args = {...}
-                    local origin, dirOrSize, direction = args[1], args[2], args[3]
-                    if typeof(direction) == "Vector3" and direction.Magnitude > 0 then
-                        direction = direction.Unit * math.max(direction.Magnitude, 2000)
-                    end
-                    local newParams = RaycastParams.new()
-                    newParams.FilterType = Enum.RaycastFilterType.Include
-                    newParams.FilterDescendantsInstances = WallbangTargets
-                    newParams.IgnoreWater = true
-                    newParams.RespectCanCollide = false
-                    return oldNamecall(self, origin, dirOrSize, direction, newParams)
-                end
-
-                -- 4) Remotes de arma
-                if method == "FireServer" or method == "InvokeServer" then
-                    if isGunRelatedRemote(self) then
-                        local args = {...}
-                        local target = findNearestEnemyPart()
-                        if target then
-                            local replaced = false
-                            for i, arg in ipairs(args) do
-                                if typeof(arg) == "Instance" and arg:IsA("BasePart") then
-                                    args[i] = target; replaced = true
-                                elseif typeof(arg) == "table" then
-                                    for k, v in pairs(arg) do
-                                        if typeof(v) == "Instance" and v:IsA("BasePart") then
-                                            arg[k] = target; replaced = true
-                                        elseif typeof(v) == "Vector3" then
-                                            arg[k] = target.Position; replaced = true
-                                        end
-                                    end
-                                elseif typeof(arg) == "Vector3" and i >= 2 then
-                                    args[i] = target.Position; replaced = true
+                    if typeof(origin) == "Vector3" and typeof(direction) == "Vector3" and direction.Magnitude > 0.001 then
+                        local unitDir = direction.Unit
+                        if unitDir.Y >= -0.8 then
+                            local targets = buildWallbangTargets()
+                            if #targets > 0 then
+                                local maxRange = math.max(direction.Magnitude, 500)
+                                local newParams = RaycastParams.new()
+                                newParams.FilterType = Enum.RaycastFilterType.Include
+                                newParams.FilterDescendantsInstances = targets
+                                newParams.IgnoreWater = true
+                                newParams.RespectCanCollide = false
+                                WallbangReentrant = true
+                                local result = Workspace:Raycast(origin, unitDir * maxRange, newParams)
+                                WallbangReentrant = false
+                                if result and result.Instance
+                                   and not result.Instance:IsDescendantOf(LocalPlayer.Character)
+                                   and not (State.DesyncGhost and result.Instance:IsDescendantOf(State.DesyncGhost)) then
+                                    return result
                                 end
-                            end
-                            if replaced then
-                                return oldNamecall(self, table.unpack(args))
                             end
                         end
                     end
+                    return oldNamecall(self, ...)
                 end
             end
 
@@ -860,7 +848,7 @@ local function setWallbang(state)
     Config.Wallbang = state
     if state then
         installWallbangHooks()
-        Library:Notify("Wallbang v5 ativado — Raycast/FindPartOnRayWithIgnoreList incluem TODOS os vivos!", 4)
+        Library:Notify("Wallbang v6 ativado — Raycast/FindPartOnRayWithIgnoreList com fallback seguro.", 4)
     else
         Library:Notify("Wallbang desativado.", 2)
     end
@@ -898,8 +886,10 @@ local function enforceFallProtection()
         if s == Enum.HumanoidStateType.FallingDown or s == Enum.HumanoidStateType.Ragdoll or s == Enum.HumanoidStateType.PlatformStanding then hum:ChangeState(Enum.HumanoidStateType.GettingUp) end
     end)
     local root = char:FindFirstChild("HumanoidRootPart")
-    if root and root.Anchored then pcall(function() root.Anchored = false end) end
-    if root and not State.Teleporting and not isSeated(hum) and not Config.FlyEnabled then
+    if root and root.Anchored and not Config.DesyncEnabled then
+        pcall(function() root.Anchored = false end)
+    end
+    if root and not State.Teleporting and not isSeated(hum) and not Config.FlyEnabled and not Config.DesyncEnabled then
         local v = root.Velocity
         if v.Y < -50 then root.Velocity = Vector3.new(v.X, -50, v.Z) end
     end
@@ -962,7 +952,9 @@ local function enforceFlyProtection()
             hum:ChangeState(Enum.HumanoidStateType.Running)
         end
     end)
-    if root.Anchored then pcall(function() root.Anchored = false end) end
+    if root.Anchored and not Config.DesyncEnabled then
+        pcall(function() root.Anchored = false end)
+    end
 end
 
 local function stopFly()
@@ -1000,7 +992,7 @@ local function startFly()
     bg.MaxTorque = Vector3.new(1e5,1e5,1e5); bg.P = 10000; bg.D = 500
     bg.CFrame = root.CFrame
     State.FlyBodyVelocity = bv; State.FlyBodyGyro = bg
-    State.FlyConnection = RunService.RenderStepped:Connect(function()
+    State.FlyConnection = RunService.RenderStepped:Connect(function(dt)
         if not Config.FlyEnabled then return end
         local char = LocalPlayer.Character; if not char then return end
         local root = char:FindFirstChild("HumanoidRootPart")
@@ -1016,8 +1008,21 @@ local function startFly()
         if FlyKeys.Shift then moveDir -= Vector3.new(0, 1, 0) end
         if FlyKeys.Space and not FlyKeys.E then moveDir += Vector3.new(0, 1, 0) end
         if moveDir.Magnitude > 0 then moveDir = moveDir.Unit * Config.FlySpeed end
-        bv.Velocity = moveDir
-        bg.CFrame = CFrame.new(root.Position, root.Position + cam.CFrame.LookVector)
+
+        if Config.DesyncEnabled then
+            -- Desync + Fly: move via CFrame local mantendo HRP ancorado no servidor
+            root.Anchored = true
+            local newPos = root.Position + moveDir * dt
+            local camLook = cam.CFrame.LookVector
+            root.CFrame = CFrame.new(newPos, newPos + camLook)
+            root.Velocity = Vector3.zero
+            root.AssemblyLinearVelocity = Vector3.zero
+            State.LastSafePosition = newPos
+        else
+            bv.Velocity = moveDir
+            bg.CFrame = CFrame.new(root.Position, root.Position + cam.CFrame.LookVector)
+        end
+
         local hum = char:FindFirstChildOfClass("Humanoid")
         if hum then
             if hum.MaxHealth < 1e9 then hum.MaxHealth = 1e9 end
@@ -1046,6 +1051,226 @@ UserInputService.InputEnded:Connect(function(input)
     if input.KeyCode == Enum.KeyCode.Space then FlyKeys.Space = false end
     if input.KeyCode == Enum.KeyCode.LeftShift then FlyKeys.Shift = false end
 end)
+
+-- ============================================================
+-- DESYNC (Anti Kick) + GHOST VISUAL
+-- ============================================================
+destroyDesyncGhost = function()
+    if State.DesyncGhost then
+        pcall(function() State.DesyncGhost:Destroy() end)
+        State.DesyncGhost = nil
+    end
+end
+
+local function createDesyncGhost(serverCF)
+    destroyDesyncGhost()
+    local char = LocalPlayer.Character
+    if not char then return end
+    local ok, ghost = pcall(function()
+        local oldArch = char.Archivable
+        char.Archivable = true
+        local clone = char:Clone()
+        char.Archivable = oldArch
+        if not clone then return nil end
+
+        clone.Name = "DesyncGhost"
+        -- Remove scripts e humanoid para não interferir
+        for _, d in ipairs(clone:GetDescendants()) do
+            if d:IsA("Script") or d:IsA("LocalScript") or d:IsA("ModuleScript") then
+                d:Destroy()
+            elseif d:IsA("BasePart") then
+                d.Anchored = true
+                d.CanCollide = false
+                d.Massless = true
+                d.Transparency = 0.55
+            elseif d:IsA("Humanoid") then
+                d.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+                d.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+            end
+        end
+
+        local hl = Instance.new("Highlight")
+        hl.Name = "DesyncGhostHighlight"
+        hl.FillColor = Color3.fromRGB(0, 170, 255)
+        hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+        hl.FillTransparency = 0.55
+        hl.OutlineTransparency = 0.1
+        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        hl.Parent = clone
+
+        local root = clone:FindFirstChild("HumanoidRootPart") or clone.PrimaryPart or clone:FindFirstChildWhichIsA("BasePart")
+        if root then
+            local bg = Instance.new("BillboardGui")
+            bg.Size = UDim2.new(0, 180, 0, 36)
+            bg.StudsOffset = Vector3.new(0, 3.2, 0)
+            bg.AlwaysOnTop = true
+            bg.Parent = root
+            local lbl = Instance.new("TextLabel")
+            lbl.Size = UDim2.new(1, 0, 1, 0)
+            lbl.BackgroundTransparency = 1
+            lbl.Text = "GHOST (SERVIDOR)"
+            lbl.TextColor3 = Color3.fromRGB(0, 200, 255)
+            lbl.TextStrokeTransparency = 0.2
+            lbl.TextStrokeColor3 = Color3.new(0,0,0)
+            lbl.Font = Enum.Font.GothamBold
+            lbl.TextSize = 12
+            lbl.Parent = bg
+        end
+
+        clone.Parent = Workspace
+        if clone.PivotTo then
+            clone:PivotTo(serverCF)
+        elseif root then
+            root.CFrame = serverCF
+        end
+        return clone
+    end)
+    if ok and ghost then
+        State.DesyncGhost = ghost
+    end
+end
+
+startDesync = function()
+    if Config.DesyncEnabled then return end
+    local char = LocalPlayer.Character
+    if not char then Library:Notify("Desync: personagem nao encontrado!", 3); Config.DesyncEnabled = false; return end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not root or not hum then Library:Notify("Desync: Root/Humanoid nao encontrado!", 3); Config.DesyncEnabled = false; return end
+
+    Config.DesyncEnabled = true
+    State.DesyncServerCFrame = root.CFrame
+    State.DesyncVelY = 0
+    State.DesyncGrounded = false
+
+    -- Trava a posição no servidor
+    root.Anchored = true
+    root.Velocity = Vector3.zero
+    root.AssemblyLinearVelocity = Vector3.zero
+    root.AssemblyAngularVelocity = Vector3.zero
+    State.LastSafePosition = root.Position
+
+    createDesyncGhost(State.DesyncServerCFrame)
+
+    if State.DesyncConnection then
+        pcall(function() State.DesyncConnection:Disconnect() end)
+        State.DesyncConnection = nil
+    end
+
+    State.DesyncConnection = RunService.RenderStepped:Connect(function(dt)
+        if not Config.DesyncEnabled then return end
+        local char = LocalPlayer.Character
+        if not char then return end
+        local root = char:FindFirstChild("HumanoidRootPart")
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if not root or not hum or hum.Health <= 0 then return end
+
+        -- Mantém ancorado para o servidor continuar vendo no ServerCF
+        if not root.Anchored then
+            root.Anchored = true
+        end
+        root.Velocity = Vector3.zero
+        root.AssemblyLinearVelocity = Vector3.zero
+
+        if Config.FlyEnabled then
+            -- Fly cuida do movimento via CFrame quando Desync está ligado
+            return
+        end
+
+        local cam = Workspace.CurrentCamera
+        if not cam then return end
+
+        local moveDir = Vector3.zero
+        if UserInputService:GetFocusedTextBox() == nil then
+            if UserInputService:IsKeyDown(Enum.KeyCode.W) then moveDir += cam.CFrame.LookVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.S) then moveDir -= cam.CFrame.LookVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.A) then moveDir -= cam.CFrame.RightVector end
+            if UserInputService:IsKeyDown(Enum.KeyCode.D) then moveDir += cam.CFrame.RightVector end
+        end
+        moveDir = Vector3.new(moveDir.X, 0, moveDir.Z)
+        if moveDir.Magnitude > 0 then
+            moveDir = moveDir.Unit * (Config.SpeedEnabled and Config.SpeedValue or 16)
+        end
+
+        local jumpHeld = UserInputService:IsKeyDown(Enum.KeyCode.Space) or UserInputService:IsKeyDown(Enum.KeyCode.E)
+        if State.DesyncGrounded and jumpHeld then
+            State.DesyncVelY = math.clamp((Config.JumpEnabled and Config.JumpValue or 50) * 0.7, 35, 120)
+            State.DesyncGrounded = false
+        else
+            local gravity = 196.2
+            State.DesyncVelY = State.DesyncVelY - gravity * dt
+            if State.DesyncVelY < -150 then State.DesyncVelY = -150 end
+        end
+
+        local currentPos = root.Position
+        local newPos = currentPos + moveDir * dt + Vector3.new(0, State.DesyncVelY * dt, 0)
+
+        -- Chão local
+        local rayParams = RaycastParams.new()
+        rayParams.FilterType = Enum.RaycastFilterType.Exclude
+        local excludeList = { char }
+        if State.DesyncGhost then table.insert(excludeList, State.DesyncGhost) end
+        rayParams.FilterDescendantsInstances = excludeList
+        rayParams.RespectCanCollide = true
+
+        local rayRes = Workspace:Raycast(newPos + Vector3.new(0, 4, 0), Vector3.new(0, -(8 + math.abs(State.DesyncVelY * dt)), 0), rayParams)
+        local hipHeight = (hum.HipHeight or 2) + 0.5
+        if rayRes then
+            local floorY = rayRes.Position.Y + hipHeight
+            if newPos.Y <= floorY then
+                newPos = Vector3.new(newPos.X, floorY, newPos.Z)
+                State.DesyncVelY = 0
+                State.DesyncGrounded = true
+            else
+                State.DesyncGrounded = false
+            end
+        else
+            State.DesyncGrounded = false
+        end
+
+        local look = cam.CFrame.LookVector
+        local flatLook = Vector3.new(look.X, 0, look.Z)
+        local newCF
+        if flatLook.Magnitude > 0.01 then
+            newCF = CFrame.lookAt(newPos, newPos + flatLook.Unit)
+        else
+            newCF = CFrame.new(newPos) * (root.CFrame - root.CFrame.Position)
+        end
+        root.CFrame = newCF
+        State.LastSafePosition = newPos
+    end)
+
+    Library:Notify("Desync ativado — Ghost criado em " .. tostring(math.floor(State.DesyncServerCFrame.Position.X)) .. "," .. tostring(math.floor(State.DesyncServerCFrame.Position.Y)) .. "," .. tostring(math.floor(State.DesyncServerCFrame.Position.Z)), 5)
+end
+
+stopDesync = function()
+    if not Config.DesyncEnabled and not State.DesyncConnection and not State.DesyncGhost then return end
+    Config.DesyncEnabled = false
+
+    if State.DesyncConnection then
+        pcall(function() State.DesyncConnection:Disconnect() end)
+        State.DesyncConnection = nil
+    end
+
+    destroyDesyncGhost()
+    State.DesyncServerCFrame = nil
+    State.DesyncVelY = 0
+    State.DesyncGrounded = false
+
+    local char = LocalPlayer.Character
+    if char then
+        local root = char:FindFirstChild("HumanoidRootPart")
+        if root then
+            pcall(function()
+                root.Anchored = false
+                root.Velocity = Vector3.zero
+                root.AssemblyLinearVelocity = Vector3.zero
+            end)
+            State.LastSafePosition = root.Position
+        end
+    end
+    Library:Notify("Desync desativado — tudo limpo.", 3)
+end
 
 -- ============================================================
 -- ANTI 267 / ANTI-KICK
@@ -1108,7 +1333,9 @@ local function installAntiInputHooks()
             mt.__newindex = newcclosure(function(self, key, value)
                 if AntiInput.Enabled and not checkcaller() then
                     if key == "CFrame" and self:IsA("BasePart") and self.Name == "HumanoidRootPart" and self.Parent == LocalPlayer.Character then
-                        if State.ManualReset or State.Teleporting or Config.FlyEnabled then return AntiInput.OldNewIndex(self, key, value) end
+                        if State.ManualReset or State.Teleporting or Config.FlyEnabled or Config.DesyncEnabled then
+                            return AntiInput.OldNewIndex(self, key, value)
+                        end
                         local hum = self.Parent:FindFirstChildOfClass("Humanoid")
                         if hum and hum.Health <= 0 then return AntiInput.OldNewIndex(self, key, value) end
                         if typeof(value) == "CFrame" then
@@ -1139,7 +1366,7 @@ end
 
 RunService.Heartbeat:Connect(function()
     if not AntiInput.Enabled then return end
-    if Config.FlyEnabled then return end
+    if Config.FlyEnabled or Config.DesyncEnabled then return end
     local char = LocalPlayer.Character; if not char then return end
     local root = char:FindFirstChild("HumanoidRootPart")
     if not root or not root.Parent then return end
@@ -1159,7 +1386,7 @@ RunService.Heartbeat:Connect(function()
 end)
 
 -- ============================================================
--- SAFE TELEPORT (forward-assigned, robusto)
+-- SAFE TELEPORT
 -- ============================================================
 local Teleport = {Active = false, Connection = nil}
 
@@ -1308,6 +1535,10 @@ end
 -- CHARACTER ADDED
 -- ============================================================
 LocalPlayer.CharacterAdded:Connect(function(newChar)
+    if State.DesyncConnection then pcall(function() State.DesyncConnection:Disconnect() end); State.DesyncConnection = nil end
+    destroyDesyncGhost()
+    State.DesyncServerCFrame = nil
+
     State.LastSafePosition = nil
     State.Teleporting = false
     State.ManualReset = false
@@ -1346,10 +1577,14 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
         enforceFlyProtection()
         startFly()
     end
+    if Config.DesyncEnabled then
+        task.wait(0.5)
+        startDesync()
+    end
 end)
 
 -- ============================================================
--- AIMBOT (Auto mira em TODO MUNDO sem exceção)
+-- AIMBOT (Auto mira em TODO MUNDO)
 -- ============================================================
 local function updateAimbot()
     if not Config.AimbotPlayers and not Config.AimbotAnimals then State.LockedTarget = nil; return end
@@ -1372,7 +1607,6 @@ local function updateAimbot()
                 elseif Config.MyTeam == "Outlaw" then
                     if getTeamType(p) ~= "Outlaw" then skip = true end
                 else
-                    -- AUTO: mira em TODO MUNDO, ignora TeamCheck/Neutral
                     skip = false
                 end
 
@@ -1390,6 +1624,7 @@ local function updateAimbot()
     if Config.AimbotAnimals then
         local function checkAnimal(a)
             if not isAlive(a) then return end
+            if a == State.DesyncGhost then return end
             if not isAnimalName(a.Name) then return end
             if not matchesAnimalFilter(a.Name, Config.AimbotSpecificAnimal) then return end
             local r = getRoot(a); if not r then return end
@@ -1403,11 +1638,11 @@ local function updateAimbot()
             end
         end
         for _, obj in ipairs(Workspace:GetChildren()) do
-            if obj:IsA("Model") and obj ~= char and Players:GetPlayerFromCharacter(obj) == nil then pcall(checkAnimal, obj) end
+            if obj:IsA("Model") and obj ~= char and obj ~= State.DesyncGhost and Players:GetPlayerFromCharacter(obj) == nil then pcall(checkAnimal, obj) end
         end
         if not bestModel then
             for _, obj in ipairs(Workspace:GetDescendants()) do
-                if obj:IsA("Model") and obj ~= char and Players:GetPlayerFromCharacter(obj) == nil then pcall(checkAnimal, obj) end
+                if obj:IsA("Model") and obj ~= char and obj ~= State.DesyncGhost and Players:GetPlayerFromCharacter(obj) == nil then pcall(checkAnimal, obj) end
             end
         end
     end
@@ -1500,7 +1735,7 @@ local function updateESP()
 
     if Config.ESPAnimals then
         local function processAnimal(a)
-            if not isAlive(a) then return end
+            if not isAlive(a) or a == State.DesyncGhost then return end
             if not matchesAnimalFilter(a.Name, Config.ESPSpecificAnimal) then return end
             local root = getRoot(a); if not root then return end
             local dist = math.floor((myRoot.Position - root.Position).Magnitude)
@@ -1517,7 +1752,7 @@ local function updateESP()
             end
         end
         for _, obj in ipairs(Workspace:GetChildren()) do
-            if obj:IsA("Model") and obj ~= LocalPlayer.Character then
+            if obj:IsA("Model") and obj ~= LocalPlayer.Character and obj ~= State.DesyncGhost then
                 local n = obj.Name
                 if string.find(n, "Wolf") or string.find(n, "Coyote") or string.find(n, "Bison") or string.find(n, "Bear") or string.find(n, "Deer") or string.find(n, "Fox") or string.find(n, "Moose") or string.find(n, "Boar") or string.find(n, "Rabbit") or string.find(n, "Legendary") or string.find(n, "Rare") then
                     processAnimal(obj)
@@ -1528,7 +1763,7 @@ local function updateESP()
 
     if Config.ESPHorses then
         for _, obj in ipairs(Workspace:GetDescendants()) do
-            if isHorseModel(obj) and isAlive(obj) then
+            if isHorseModel(obj) and isAlive(obj) and obj ~= State.DesyncGhost then
                 local root = getRoot(obj)
                 if root then
                     local dist = math.floor((myRoot.Position - root.Position).Magnitude)
@@ -1540,7 +1775,7 @@ local function updateESP()
 
     if Config.ESPChests then
         for _, obj in ipairs(Workspace:GetDescendants()) do
-            if (obj:IsA("Model") or obj:IsA("BasePart")) and not obj:IsDescendantOf(LocalPlayer.Character) then
+            if (obj:IsA("Model") or obj:IsA("BasePart")) and not obj:IsDescendantOf(LocalPlayer.Character) and obj ~= State.DesyncGhost then
                 local n = obj.Name:lower()
                 if n:find("chest") or n:find("crate") or n:find("baú") or n:find("bau") or n:find("loot") or n:find("box") or n:find("supply") then
                     local root = getRoot(obj) or (obj:IsA("BasePart") and obj)
@@ -1598,11 +1833,11 @@ local function teleportToNearestAnimalByRarity(rarity)
             end
         end
         for _, obj in ipairs(Workspace:GetChildren()) do
-            if obj:IsA("Model") and obj ~= LocalPlayer.Character then pcall(checkAnimal, obj) end
+            if obj:IsA("Model") and obj ~= LocalPlayer.Character and obj ~= State.DesyncGhost then pcall(checkAnimal, obj) end
         end
         if not closest then
             for _, obj in ipairs(Workspace:GetDescendants()) do
-                if obj:IsA("Model") and obj ~= LocalPlayer.Character then pcall(checkAnimal, obj) end
+                if obj:IsA("Model") and obj ~= LocalPlayer.Character and obj ~= State.DesyncGhost then pcall(checkAnimal, obj) end
             end
         end
         if closest and closest.Parent then
@@ -1693,7 +1928,7 @@ end
 local function setXray(state)
     State.Xray = state
     for _, part in ipairs(Workspace:GetDescendants()) do
-        if part:IsA("BasePart") and not part.Parent:FindFirstChildOfClass("Humanoid") then
+        if part:IsA("BasePart") and not part.Parent:FindFirstChildOfClass("Humanoid") and part ~= State.DesyncGhost then
             part.LocalTransparencyModifier = state and 0.75 or 0
         end
     end
@@ -1761,8 +1996,8 @@ RunService.Heartbeat:Connect(function()
         local char = LocalPlayer.Character; if not char then return end
         local hum = char:FindFirstChildOfClass("Humanoid")
         local root = getRoot(char)
-        if hum and Config.SpeedEnabled then hum.WalkSpeed = Config.SpeedValue end
-        if hum and Config.JumpEnabled then hum.UseJumpPower = true; hum.JumpPower = Config.JumpValue end
+        if hum and Config.SpeedEnabled and not Config.DesyncEnabled then hum.WalkSpeed = Config.SpeedValue end
+        if hum and Config.JumpEnabled and not Config.DesyncEnabled then hum.UseJumpPower = true; hum.JumpPower = Config.JumpValue end
         if Config.Noclip or State.WalkFlinging then
             if not isNearSeat(char) then
                 for _, p in ipairs(char:GetDescendants()) do
@@ -1781,7 +2016,7 @@ end)
 
 UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
-    if input.KeyCode == Enum.KeyCode.E and not Config.FlyEnabled then State.AimHeld = true end
+    if input.KeyCode == Enum.KeyCode.E and not Config.FlyEnabled and not Config.DesyncEnabled then State.AimHeld = true end
 end)
 UserInputService.InputEnded:Connect(function(input)
     if input.KeyCode == Enum.KeyCode.E then State.AimHeld = false end
@@ -1827,19 +2062,18 @@ CombatLeft:AddSlider("AimbotSmooth", {Text = "Suavizacao", Default = 1, Min = 0.
 CombatLeft:AddSlider("AimbotDistance", {Text = "Distancia Max", Default = 500, Min = 50, Max = 3000, Rounding = 0, Callback = function(v) Config.MaxDistance = v end})
 
 CombatRight:AddToggle("Wallbang", {
-    Text = "Wallbang v5 (FindPartOnRayWithIgnoreList)",
+    Text = "Wallbang v6 (FindPartOnRayWithIgnoreList + fallback)",
     Default = false,
-    Tooltip = "Hook agressivo no metodo do F9 + alvos vivos. Ative e atire atraves das paredes.",
+    Tooltip = "Atravessa paredes para acertar inimigos. Fallback seguro para nao travar a arma.",
     Callback = function(v) setWallbang(v) end
 })
 CombatRight:AddButton({
     Text = "Debug: Capturar Tiro (5s)",
-    Tooltip = "Ativa Wallbang + captura 5s no F9 com nomes das instancias.",
+    Tooltip = "Ativa captura 5s no F9 (nao liga Wallbang automaticamente agora).",
     Func = function()
-        Config.Wallbang = true
         installWallbangHooks()
         State.DebugCaptureUntil = tick() + 5
-        Library:Notify("Wallbang ON + Captura 5s — atire agora e veja o F9!", 5)
+        Library:Notify("Captura 5s ativada — atire e veja o F9", 5)
     end
 })
 CombatRight:AddButton({
@@ -1892,7 +2126,7 @@ PlayerLeft:AddSlider("JumpValue", {Text = "Altura do Pulo", Default = 120, Min =
 PlayerLeft:AddToggle("Fly", {
     Text = "Fly AGRESSIVO [E sobe | SHIFT desce]",
     Default = false,
-    Tooltip = "Humanoid clonado anti-death + ground falso",
+    Tooltip = "Humanoid clonado anti-death + ground falso. Compativel com Desync.",
     Callback = function(v)
         Config.FlyEnabled = v
         if v then
@@ -2079,13 +2313,26 @@ CmdLeft:AddButton({Text = "Copy JobId", Func = function() if setclipboard then s
 CmdLeft:AddButton({Text = "Copy PlaceId", Func = function() if setclipboard then setclipboard(tostring(game.PlaceId)) end; Library:Notify("PlaceId copiado!", 3) end})
 
 -- ============================================================
--- ABA ANTI KICKS
+-- ABA ANTI KICKS (com Desync)
 -- ============================================================
 local AntiLeft = Tabs.AntiKicks:AddLeftGroupbox("Anti Kicks")
-local AntiRight = Tabs.AntiKicks:AddRightGroupbox("Anti Input")
+local AntiRight = Tabs.AntiKicks:AddRightGroupbox("Anti Input / Desync")
 
 AntiLeft:AddToggle("BestAntiKick", {Text = "Best Anti-Kick", Default = false, Callback = function(v) toggleBestAntiKick(v) end})
 AntiLeft:AddToggle("BestBestAntiKick", {Text = "Best Best Anti-Kick", Default = false, Callback = function(v) setBestBestAntiKick(v); if v then Library:Notify("Best Best Anti-Kick ativado!", 4) end end})
+
+AntiLeft:AddToggle("Desync", {
+    Text = "Desync (Cliente x Servidor + Ghost)",
+    Default = false,
+    Tooltip = "Trava sua posicao no servidor e cria um Ghost no local. Voce se move livre localmente com WASD/Space.",
+    Callback = function(v)
+        if v then
+            startDesync()
+        else
+            stopDesync()
+        end
+    end
+})
 
 AntiRight:AddToggle("AntiInput", {Text = "Anti Input", Default = false, Callback = function(v) Config.AntiInput = v; setAntiInput(v); if v then Library:Notify("Anti Input ativado!", 4) end end})
 AntiRight:AddSlider("AntiInputDist", {Text = "Distancia Max", Default = 50, Min = 10, Max = 200, Rounding = 0, Callback = function(v) Config.AntiInputMaxDistance = v end})
