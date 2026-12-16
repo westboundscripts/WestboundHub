@@ -1,5 +1,5 @@
 -- ============================================================
--- CHOCO HUB | Westbound — OBSIDIAN VERSION (FULL + FIX v4)
+-- CHOCO HUB | Westbound — OBSIDIAN VERSION (FULL + FIX v5)
 -- ============================================================
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -94,7 +94,7 @@ runKeyCheck()
 local Config = {
     AimbotPlayers = false, AimbotAnimals = false,
     AimMode = "Auto-Lock", TargetPart = "Head",
-    FOV = 350, MaxDistance = 300, Smoothness = 1,
+    FOV = 350, MaxDistance = 500, Smoothness = 1,
     TeamCheck = true, MyTeam = "Auto",
     AimbotSpecificAnimal = "All",
     Wallbang = false, JoinLeaveNotify = false,
@@ -133,9 +133,7 @@ local State = {
     DebugCaptureUntil = 0,
 }
 
--- ============================================================
--- FORWARD DECLARATIONS
--- ============================================================
+-- Forward declarations
 local safeTeleport
 local stopTeleport
 local safeGoto
@@ -181,7 +179,6 @@ local function ensureClonedHumanoid()
     if State.ClonedHumanoid and State.ClonedHumanoid.Parent then return end
     local hum = char:FindFirstChildOfClass("Humanoid")
     if not hum then return end
-
     local ok = pcall(function()
         local cloned = hum:Clone()
         cloned.Parent = char
@@ -378,16 +375,20 @@ Players.PlayerRemoving:Connect(function(plr)
 end)
 
 -- ============================================================
--- HORSE SYSTEM
+-- HORSE SYSTEM (melhor detecção + fallback)
 -- ============================================================
 local function isHorseModel(obj)
     if not obj or not obj:IsA("Model") then return false end
     local n = obj.Name:lower()
-    if n:find("horse") or n:find("cavalo") or n:find("pony") or n:find("steed") or n:find("mare") or n:find("stallion") then return true end
+    if n:find("horse") or n:find("cavalo") or n:find("pony") or n:find("steed") or n:find("mare") or n:find("stallion") or n:find("mustang") or n:find("appaloosa") or n:find("palomino") or n:find("clydesdale") or n:find("buckskin") or n:find("andalusian") or n:find("friesian") or n:find("paint") then
+        return true
+    end
     local horseNames = {"standardbred","shetland","morgan","tennessee","kentucky","quarterhorse","draft","thoroughbred","arabian","skeleton","nightmare","spectral","reindeer"}
     for _, hn in ipairs(horseNames) do if n:find(hn) then return true end end
     if obj:FindFirstChildOfClass("Humanoid") and not Players:GetPlayerFromCharacter(obj) then
-        if obj:FindFirstChild("Saddle") or obj:FindFirstChild("Seat") or obj:FindFirstChild("Ride") then return true end
+        if obj:FindFirstChild("Saddle", true) or obj:FindFirstChildWhichIsA("Seat") or obj:FindFirstChildWhichIsA("VehicleSeat") then
+            return true
+        end
     end
     return false
 end
@@ -448,15 +449,13 @@ local function teleportToMyHorse()
     for _, h in ipairs(all) do
         if isOwnedByLocal(h) then myHorse = h; break end
     end
-
-    -- Fallback: se não achou dono, pega o cavalo mais próximo (até 150 studs)
     if not myHorse then
-        local nearest, dist = findNearestHorse(150)
+        local nearest, dist = findNearestHorse(200)
         if nearest then
             myHorse = nearest
             Library:Notify("Dono nao detectado — usando cavalo mais proximo ("..math.floor(dist).."m)", 4)
         else
-            Library:Notify("Nenhum cavalo encontrado (nem seu, nem proximo)!", 4)
+            Library:Notify("Nenhum cavalo encontrado!", 4)
             return
         end
     end
@@ -480,7 +479,7 @@ local function teleportToMyHorse()
     if started then
         Library:Notify("Teleportando para o seu cavalo...", 3)
     else
-        Library:Notify("Falha ao iniciar teleporte pro cavalo!", 4)
+        Library:Notify("Falha ao teleportar pro cavalo!", 4)
     end
 end
 
@@ -620,26 +619,47 @@ local function setHardProtection(state)
 end
 
 -- ============================================================
--- WALLBANG AGRESSIVO v4 (Raycast + FindPartOnRay + Spherecast/Blockcast + Gun remotes + debug)
+-- WALLBANG v5 (baseado no F9: FindPartOnRayWithIgnoreList)
+-- Inclui TODOS os alvos vivos (Players, Animals, NPCs/Humanoides,
+-- Cavalos, etc) e ignora paredes/terreno/fences completamente.
 -- ============================================================
 local WallbangReentrant = false
+local WallbangTargets = {}
 
-local function buildAggressiveIncludeList()
-    local list = {}
-    for _, p in ipairs(Players:GetPlayers()) do
-        if p ~= LocalPlayer and p.Character then table.insert(list, p.Character) end
+task.spawn(function()
+    while true do
+        task.wait(0.5)
+        if Config.Wallbang then
+            local list = {}
+            local seen = {}
+            local function add(m)
+                if m and m.Parent and not seen[m] then
+                    seen[m] = true
+                    table.insert(list, m)
+                end
+            end
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p ~= LocalPlayer and p.Character then add(p.Character) end
+            end
+            local animals = Workspace:FindFirstChild("Animals")
+            if animals then add(animals) end
+            for _, d in ipairs(Workspace:GetDescendants()) do
+                if d:IsA("Model") and d ~= LocalPlayer.Character then
+                    if d:FindFirstChildOfClass("Humanoid") or d:FindFirstChild("HumanoidRootPart") or isHorseModel(d) then
+                        add(d)
+                    end
+                end
+            end
+            WallbangTargets = list
+        end
     end
-    local animals = Workspace:FindFirstChild("Animals")
-    if animals then table.insert(list, animals) end
-    return list
-end
+end)
 
 local function findNearestEnemyPart()
     local bestPart, bestDist = nil, math.huge
     local myChar = LocalPlayer.Character
     local myRoot = getRoot(myChar)
     if not myRoot then return nil end
-
     for _, p in ipairs(Players:GetPlayers()) do
         if p ~= LocalPlayer and p.Character then
             local r = getRoot(p.Character)
@@ -652,24 +672,18 @@ local function findNearestEnemyPart()
             end
         end
     end
-
-    -- Também considera animais próximos
-    local animalsFolder = Workspace:FindFirstChild("Animals")
-    if animalsFolder then
-        for _, a in ipairs(animalsFolder:GetDescendants()) do
-            if a:IsA("Model") and isAlive(a) then
-                local r = getRoot(a)
-                if r then
-                    local d = (myRoot.Position - r.Position).Magnitude
-                    if d < bestDist then
-                        bestDist = d
-                        bestPart = a:FindFirstChild("Head") or r
-                    end
+    for _, m in ipairs(WallbangTargets) do
+        if m and m.Parent and m ~= myChar and not Players:GetPlayerFromCharacter(m) then
+            local r = getRoot(m)
+            if r then
+                local d = (myRoot.Position - r.Position).Magnitude
+                if d < bestDist then
+                    bestDist = d
+                    bestPart = m:FindFirstChild("Head") or r
                 end
             end
         end
     end
-
     return bestPart
 end
 
@@ -695,18 +709,31 @@ local function debugPrintArgs(prefix, method, self, ...)
     print(prefix .. " method=" .. tostring(method) .. " self=" .. tostring(self) .. " nargs=" .. #args)
     for i, arg in ipairs(args) do
         local desc = typeof(arg)
-        if typeof(arg) == "Instance" then desc = desc .. " -> " .. arg:GetFullName()
+        if typeof(arg) == "Instance" then
+            desc = desc .. " -> " .. arg:GetFullName()
         elseif typeof(arg) == "table" then
             desc = desc .. " {"
             local kc = 0
             for k, v in pairs(arg) do
-                if kc < 6 then desc = desc .. tostring(k) .. "=" .. typeof(v) .. " "; kc = kc + 1 end
+                if kc < 12 then
+                    if typeof(v) == "Instance" then
+                        desc = desc .. tostring(k) .. "=" .. v:GetFullName() .. " "
+                    else
+                        desc = desc .. tostring(k) .. "=" .. tostring(v) .. " "
+                    end
+                    kc = kc + 1
+                end
             end
             desc = desc .. "}"
-        elseif typeof(arg) == "Vector3" then desc = desc .. " = (" .. tostring(math.floor(arg.X)) .. "," .. tostring(math.floor(arg.Y)) .. "," .. tostring(math.floor(arg.Z)) .. ")"
-        elseif typeof(arg) == "CFrame" then desc = desc .. " = (" .. tostring(math.floor(arg.Position.X)) .. "," .. tostring(math.floor(arg.Position.Y)) .. "," .. tostring(math.floor(arg.Position.Z)) .. ")"
-        elseif typeof(arg) == "Ray" then desc = desc .. " = Origin(" .. tostring(math.floor(arg.Origin.X)) .. "," .. tostring(math.floor(arg.Origin.Y)) .. "," .. tostring(math.floor(arg.Origin.Z)) .. ") Dir(" .. tostring(math.floor(arg.Direction.X)) .. "," .. tostring(math.floor(arg.Direction.Y)) .. "," .. tostring(math.floor(arg.Direction.Z)) .. ")"
-        else desc = desc .. " = " .. tostring(arg) end
+        elseif typeof(arg) == "Vector3" then
+            desc = desc .. " = (" .. tostring(math.floor(arg.X)) .. "," .. tostring(math.floor(arg.Y)) .. "," .. tostring(math.floor(arg.Z)) .. ")"
+        elseif typeof(arg) == "CFrame" then
+            desc = desc .. " = (" .. tostring(math.floor(arg.Position.X)) .. "," .. tostring(math.floor(arg.Position.Y)) .. "," .. tostring(math.floor(arg.Position.Z)) .. ")"
+        elseif typeof(arg) == "Ray" then
+            desc = desc .. " = Origin(" .. tostring(math.floor(arg.Origin.X)) .. "," .. tostring(math.floor(arg.Origin.Y)) .. "," .. tostring(math.floor(arg.Origin.Z)) .. ") Dir(" .. tostring(math.floor(arg.Direction.X)) .. "," .. tostring(math.floor(arg.Direction.Y)) .. "," .. tostring(math.floor(arg.Direction.Z)) .. ")"
+        else
+            desc = desc .. " = " .. tostring(arg)
+        end
         print("   [" .. i .. "] " .. desc)
     end
 end
@@ -728,7 +755,6 @@ local function installWallbangHooks()
 
             local method = getnamecallmethod()
 
-            -- Debug capture independente do wallbang
             if tick() < State.DebugCaptureUntil then
                 if method == "Raycast" or method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist" or method == "Spherecast" or method == "Blockcast" or method == "FireServer" or method == "InvokeServer" then
                     debugPrintArgs("[CAPTURE]", method, self, ...)
@@ -736,51 +762,61 @@ local function installWallbangHooks()
             end
 
             if Config.Wallbang then
-                -- 1) Raycast
+                -- 1) FindPartOnRayWithIgnoreList (MÉTODO USADO PELO WESTBOUND NO F9)
+                if method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRay" or method == "FindPartOnRayWithWhitelist" then
+                    local args = {...}
+                    local ray = args[1]
+                    if typeof(ray) == "Ray" then
+                        local direction = ray.Direction
+                        if direction.Magnitude > 0 then
+                            direction = direction.Unit * math.max(direction.Magnitude, 2000)
+                        end
+
+                        local newParams = RaycastParams.new()
+                        newParams.FilterType = Enum.RaycastFilterType.Include
+                        newParams.FilterDescendantsInstances = WallbangTargets
+                        newParams.IgnoreWater = true
+                        newParams.RespectCanCollide = false
+
+                        WallbangReentrant = true
+                        local result = Workspace:Raycast(ray.Origin, direction, newParams)
+                        WallbangReentrant = false
+
+                        if result then
+                            return result.Instance, result.Position, result.Normal, result.Material
+                        end
+                        return nil
+                    end
+                end
+
+                -- 2) Workspace:Raycast
                 if method == "Raycast" then
                     local args = {...}
                     local origin, direction = args[1], args[2]
+                    if typeof(direction) == "Vector3" and direction.Magnitude > 0 then
+                        direction = direction.Unit * math.max(direction.Magnitude, 2000)
+                    end
                     local newParams = RaycastParams.new()
                     newParams.FilterType = Enum.RaycastFilterType.Include
-                    newParams.FilterDescendantsInstances = buildAggressiveIncludeList()
+                    newParams.FilterDescendantsInstances = WallbangTargets
                     newParams.IgnoreWater = true
                     newParams.RespectCanCollide = false
                     return oldNamecall(self, origin, direction, newParams)
                 end
 
-                -- 2) FindPartOnRay / WithIgnoreList / WithWhitelist
-                if method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist" then
-                    local args = {...}
-                    local ray = args[1]
-                    if typeof(ray) == "Ray" then
-                        local newParams = RaycastParams.new()
-                        newParams.FilterType = Enum.RaycastFilterType.Include
-                        newParams.FilterDescendantsInstances = buildAggressiveIncludeList()
-                        newParams.IgnoreWater = true
-                        newParams.RespectCanCollide = false
-                        WallbangReentrant = true
-                        local result = Workspace:Raycast(ray.Origin, ray.Direction, newParams)
-                        WallbangReentrant = false
-                        if result then return result.Instance, result.Position, result.Normal, result.Material end
-                        return nil
-                    end
-                end
-
                 -- 3) Spherecast / Blockcast
                 if method == "Spherecast" or method == "Blockcast" then
                     local args = {...}
-                    local origin, direction = args[1], args[2]
-                    -- Spherecast(origin, radius, direction, params) / Blockcast(origin, size, direction, params)
+                    local origin, dirOrSize, direction = args[1], args[2], args[3]
+                    if typeof(direction) == "Vector3" and direction.Magnitude > 0 then
+                        direction = direction.Unit * math.max(direction.Magnitude, 2000)
+                    end
                     local newParams = RaycastParams.new()
                     newParams.FilterType = Enum.RaycastFilterType.Include
-                    newParams.FilterDescendantsInstances = buildAggressiveIncludeList()
+                    newParams.FilterDescendantsInstances = WallbangTargets
                     newParams.IgnoreWater = true
                     newParams.RespectCanCollide = false
-                    if method == "Spherecast" then
-                        return oldNamecall(self, args[1], args[2], args[3], newParams)
-                    else
-                        return oldNamecall(self, args[1], args[2], args[3], newParams)
-                    end
+                    return oldNamecall(self, origin, dirOrSize, direction, newParams)
                 end
 
                 -- 4) Remotes de arma
@@ -824,7 +860,7 @@ local function setWallbang(state)
     Config.Wallbang = state
     if state then
         installWallbangHooks()
-        Library:Notify("Wallbang v4 ativado — Raycast/Spherecast/Blockcast + Gun remotes", 4)
+        Library:Notify("Wallbang v5 ativado — Raycast/FindPartOnRayWithIgnoreList incluem TODOS os vivos!", 4)
     else
         Library:Notify("Wallbang desativado.", 2)
     end
@@ -1123,7 +1159,7 @@ RunService.Heartbeat:Connect(function()
 end)
 
 -- ============================================================
--- SAFE TELEPORT (forward-assigned)
+-- SAFE TELEPORT (forward-assigned, robusto)
 -- ============================================================
 local Teleport = {Active = false, Connection = nil}
 
@@ -1187,8 +1223,11 @@ safeTeleport = function(targetCFrame, speed, trackFn)
             local adjustedSpeed = math.max(currentDist / remaining, effectiveSpeed * 0.5)
             local step = adjustedSpeed * dt
             if currentDist <= step then
-                root.CFrame = CFrame.new(goalPos, root.CFrame.LookVector)
-                root.Velocity = Vector3.new(0,0,0)
+                local cf = CFrame.new(goalPos, root.CFrame.LookVector)
+                root.CFrame = cf
+                root.Velocity = Vector3.zero
+                root.AssemblyLinearVelocity = Vector3.zero
+                pcall(function() char:PivotTo(cf) end)
                 State.LastSafePosition = goalPos
                 pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
                 stopTeleport()
@@ -1197,8 +1236,11 @@ safeTeleport = function(targetCFrame, speed, trackFn)
             end
             local dir = (goalPos - root.Position).Unit
             local newPos = root.Position + dir * step
-            root.CFrame = CFrame.new(newPos, root.CFrame.LookVector)
-            root.Velocity = Vector3.new(0,0,0)
+            local cf = CFrame.new(newPos, root.CFrame.LookVector)
+            root.CFrame = cf
+            root.Velocity = Vector3.zero
+            root.AssemblyLinearVelocity = Vector3.zero
+            pcall(function() char:PivotTo(cf) end)
             State.LastSafePosition = newPos
             pcall(function()
                 local s = hum:GetState()
@@ -1307,7 +1349,7 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
 end)
 
 -- ============================================================
--- AIMBOT (FIX: Auto mira em TODO MUNDO)
+-- AIMBOT (Auto mira em TODO MUNDO sem exceção)
 -- ============================================================
 local function updateAimbot()
     if not Config.AimbotPlayers and not Config.AimbotAnimals then State.LockedTarget = nil; return end
@@ -1330,7 +1372,7 @@ local function updateAimbot()
                 elseif Config.MyTeam == "Outlaw" then
                     if getTeamType(p) ~= "Outlaw" then skip = true end
                 else
-                    -- AUTO: mira em TODOS os jogadores (ignora time / Neutral / TeamCheck)
+                    -- AUTO: mira em TODO MUNDO, ignora TeamCheck/Neutral
                     skip = false
                 end
 
@@ -1782,21 +1824,22 @@ CombatLeft:AddDropdown("AimbotAnimalFilter", {Text = "Filtro Animal", Values = {
 CombatLeft:AddDropdown("AimMode", {Text = "Modo de Mira", Values = {"Auto-Lock","Hold"}, Default = 1, Multi = false, Callback = function(v) Config.AimMode = v end})
 CombatLeft:AddSlider("AimbotFOV", {Text = "FOV", Default = 350, Min = 20, Max = 800, Rounding = 0, Callback = function(v) Config.FOV = v end})
 CombatLeft:AddSlider("AimbotSmooth", {Text = "Suavizacao", Default = 1, Min = 0.05, Max = 1, Rounding = 2, Callback = function(v) Config.Smoothness = v end})
-CombatLeft:AddSlider("AimbotDistance", {Text = "Distancia Max", Default = 300, Min = 50, Max = 2000, Rounding = 0, Callback = function(v) Config.MaxDistance = v end})
+CombatLeft:AddSlider("AimbotDistance", {Text = "Distancia Max", Default = 500, Min = 50, Max = 3000, Rounding = 0, Callback = function(v) Config.MaxDistance = v end})
 
 CombatRight:AddToggle("Wallbang", {
-    Text = "Wallbang v4 (Raycast + Spherecast + Gun)",
+    Text = "Wallbang v5 (FindPartOnRayWithIgnoreList)",
     Default = false,
-    Tooltip = "Hook agressivo + debug. Abra F9 ao atirar.",
+    Tooltip = "Hook agressivo no metodo do F9 + alvos vivos. Ative e atire atraves das paredes.",
     Callback = function(v) setWallbang(v) end
 })
 CombatRight:AddButton({
     Text = "Debug: Capturar Tiro (5s)",
-    Tooltip = "Ativa por 5s captura de Raycast/Remotes no F9. Ative, atire e veja o log.",
+    Tooltip = "Ativa Wallbang + captura 5s no F9 com nomes das instancias.",
     Func = function()
-        State.DebugCaptureUntil = tick() + 5
+        Config.Wallbang = true
         installWallbangHooks()
-        Library:Notify("Captura ativa por 5s — atire agora e veja F9!", 5)
+        State.DebugCaptureUntil = tick() + 5
+        Library:Notify("Wallbang ON + Captura 5s — atire agora e veja o F9!", 5)
     end
 })
 CombatRight:AddButton({
@@ -1899,7 +1942,7 @@ PlayerLeft:AddToggle("AntiFall", {
 
 PlayerRight:AddButton({
     Text = "Teleportar para o Meu Cavalo",
-    Tooltip = "Teleporta suavemente para o SEU cavalo (ou o mais próximo se não detectar dono)",
+    Tooltip = "Teleporta suavemente para o SEU cavalo (ou o mais proximo se nao detectar dono)",
     Func = function() teleportToMyHorse() end
 })
 PlayerRight:AddButton({Text = "Desmontar", Func = function()
