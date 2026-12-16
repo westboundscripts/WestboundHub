@@ -1,8 +1,8 @@
 -- ============================================================
--- CHOCO HUB | Westbound — OBSIDIAN VERSION (FULL + FIX v7)
--- + Desync indestrutível (anti-morte para players) + Ghost
--- + Fly camera corrigida (sem clone de Humanoid)
--- + Wallbang v6 seguro (não trava arma)
+-- CHOCO HUB | Westbound — OBSIDIAN VERSION (FULL + FIX v8)
+-- + Desync anti-morte + dano contando + Ghost limpo
+-- + Anti Input fixo em 1000 (sem slider)
+-- + Wallbang v6 seguro
 -- ============================================================
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -113,7 +113,7 @@ local Config = {
     SpeedEnabled = false, SpeedValue = 60,
     JumpEnabled = false, JumpValue = 120,
     FlyEnabled = false, FlySpeed = 80, Noclip = false,
-    AntiFallAll = false, AntiInput = false, AntiInputMaxDistance = 50,
+    AntiFallAll = false, AntiInput = false, AntiInputMaxDistance = 1000,
     TeleportSpeed = 350, GotoTarget = nil,
     ForceDay = false, ForceNight = false,
     CameraFOV = 70, AnimalTPRarity = "Legendary",
@@ -131,7 +131,7 @@ local State = {
     FlyBodyVelocity = nil, FlyBodyGyro = nil, FlyConnection = nil,
     FlyGroundPart = nil, FlyDeathShieldConn = nil,
     OriginalFallenDestroyHeight = Workspace.FallenPartsDestroyHeight,
-    RaycastHookInstalled = false, WallbangInstalled = false,
+    NamecallHooked = false, WallbangInstalled = false,
     NotifyGui = nil, NotifyContainer = nil,
     DebugCaptureUntil = 0,
     -- Desync states
@@ -149,6 +149,7 @@ local safeGoto
 local startDesync
 local stopDesync
 local destroyDesyncGhost
+local installNamecallHook
 
 -- ============================================================
 -- BASIC HELPERS
@@ -481,7 +482,7 @@ task.spawn(function()
 end)
 
 -- ============================================================
--- HARD PROTECTION (inclui Desync!)
+-- HARD PROTECTION
 -- ============================================================
 local HardProtect = {Enabled = false, HooksInstalled = false, OldTakeDamage = nil, OldChangeState = nil, OldBreakJoints = nil, OldNewIndex = nil, Connections = {}}
 
@@ -569,7 +570,7 @@ local function installHardProtection()
                    and key == "Health" and self:IsA("Humanoid")
                    and isLocalHumanoid(self) and not checkcaller() then
                     if typeof(value) == "number" and value <= 0 then
-                        return -- bloqueia setar Health <= 0
+                        return
                     end
                     if typeof(value) == "number" and value < self.MaxHealth then return end
                 end
@@ -599,7 +600,7 @@ local function setHardProtection(state)
 end
 
 -- ============================================================
--- WALLBANG v6 (seguro — não trava arma)
+-- WALLBANG + DESYNC DAMAGE SPOOF + CAPTURE (UNIFIED HOOK)
 -- ============================================================
 local WallbangReentrant = false
 
@@ -690,9 +691,109 @@ local function performWallbangRay(ray)
     return nil
 end
 
-local function installWallbangHooks()
-    if State.WallbangInstalled then return end
-    State.WallbangInstalled = true
+local function isDesyncDamageRemote(remote)
+    local name = tostring(remote):lower()
+    if name:find("equip") or name:find("unequip") or name:find("reload") or name:find("aim") or name:find("zoom") or name:find("holster") or name:find("draw") or name:find("select") or name:find("inspect") then
+        return false
+    end
+    local patterns = {"gunhit","damage","hurt","takehit","registerhit","dealdamage","hitreg","shoot","bullet","projectile","fireweapon","gunfire","weaponhit","applydamage","takendamage","hit"}
+    for _, pat in ipairs(patterns) do
+        if name:find(pat) then return true end
+    end
+    local parent = remote.Parent
+    if parent then
+        local pn = parent.Name:lower()
+        if parent:IsA("Tool") or pn:find("gun") or pn:find("weapon") or pn:find("pistol") or pn:find("rifle") or pn:find("revolver") or pn:find("shotgun") then
+            if name:find("hit") or name:find("damage") or name:find("shoot") or name:find("fire") or name:find("bullet") then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function spoofDesyncArgs(args)
+    local ghostCF = State.DesyncServerCFrame
+    if not ghostCF then return nil end
+    local ghostPos = ghostCF.Position
+    local targetPart = nil
+    for _, arg in ipairs(args) do
+        if typeof(arg) == "Instance" and arg:IsA("BasePart") then
+            local model = arg:FindFirstAncestorOfClass("Model")
+            if model and model ~= LocalPlayer.Character and model ~= State.DesyncGhost then
+                if model:FindFirstChildOfClass("Humanoid") then
+                    targetPart = arg
+                    break
+                end
+            end
+        end
+    end
+    local changed = false
+    local newArgs = {}
+    for i, arg in ipairs(args) do
+        local newArg = arg
+        local t = typeof(arg)
+        if t == "Vector3" then
+            if arg.Magnitude > 5 then
+                newArg = ghostPos + Vector3.new(0, 1, 0)
+                changed = true
+            elseif targetPart and arg.Magnitude > 0.001 then
+                local dir = (targetPart.Position - ghostPos)
+                if dir.Magnitude > 0.001 then
+                    newArg = dir.Unit * math.max(arg.Magnitude, 1)
+                    changed = true
+                end
+            end
+        elseif t == "Ray" then
+            local dir = arg.Direction
+            if targetPart then
+                local d = targetPart.Position - ghostPos
+                if d.Magnitude > 0.001 then
+                    dir = d.Unit * math.max(arg.Direction.Magnitude, 500)
+                end
+            end
+            newArg = Ray.new(ghostPos, dir)
+            changed = true
+        elseif t == "CFrame" then
+            newArg = CFrame.new(ghostPos) * (arg - arg.Position)
+            changed = true
+        elseif t == "table" then
+            local copied = false
+            local newTable = {}
+            for k, v in pairs(arg) do
+                local nv = v
+                local vt = typeof(v)
+                if vt == "Vector3" and v.Magnitude > 5 then
+                    nv = ghostPos + Vector3.new(0, 1, 0)
+                    copied = true
+                elseif vt == "CFrame" then
+                    nv = CFrame.new(ghostPos) * (v - v.Position)
+                    copied = true
+                elseif vt == "Ray" then
+                    local d = v.Direction
+                    if targetPart then
+                        local dd = targetPart.Position - ghostPos
+                        if dd.Magnitude > 0.001 then d = dd.Unit * math.max(v.Direction.Magnitude, 500) end
+                    end
+                    nv = Ray.new(ghostPos, d)
+                    copied = true
+                end
+                newTable[k] = nv
+            end
+            if copied then
+                newArg = newTable
+                changed = true
+            end
+        end
+        newArgs[i] = newArg
+    end
+    if changed then return newArgs end
+    return nil
+end
+
+installNamecallHook = function()
+    if State.NamecallHooked then return end
+    State.NamecallHooked = true
     pcall(function()
         local mt = getrawmetatable(game)
         if not mt or not mt.__namecall then return end
@@ -704,7 +805,7 @@ local function installWallbangHooks()
             end
             local method = getnamecallmethod()
             if tick() < State.DebugCaptureUntil then
-                if method == "Raycast" or method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist" then
+                if method == "Raycast" or method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist" or method == "Spherecast" or method == "Blockcast" or method == "FireServer" or method == "InvokeServer" then
                     debugPrintArgs("[CAPTURE]", method, self, ...)
                 end
             end
@@ -746,6 +847,15 @@ local function installWallbangHooks()
                     return oldNamecall(self, ...)
                 end
             end
+            if Config.DesyncEnabled and (method == "FireServer" or method == "InvokeServer") then
+                if isDesyncDamageRemote(self) then
+                    local args = {...}
+                    local newArgs = spoofDesyncArgs(args)
+                    if newArgs then
+                        return oldNamecall(self, table.unpack(newArgs))
+                    end
+                end
+            end
             return oldNamecall(self, ...)
         end)
         setreadonly(mt, true)
@@ -755,7 +865,7 @@ end
 local function setWallbang(state)
     Config.Wallbang = state
     if state then
-        installWallbangHooks()
+        installNamecallHook()
         Library:Notify("Wallbang v6 ativado — Raycast/FindPartOnRayWithIgnoreList com fallback seguro.", 4)
     else
         Library:Notify("Wallbang desativado.", 2)
@@ -804,7 +914,7 @@ local function enforceFallProtection()
 end
 
 -- ============================================================
--- FLY AGRESSIVO (SEM clone de Humanoid! Camera sempre no hum)
+-- FLY AGRESSIVO (camera no hum original)
 -- ============================================================
 local FlyKeys = {W=false, A=false, S=false, D=false, E=false, Shift=false, Space=false}
 
@@ -940,7 +1050,6 @@ local function startFly()
         if moveDir.Magnitude > 0 then moveDir = moveDir.Unit * Config.FlySpeed end
 
         if Config.DesyncEnabled then
-            -- Desync + Fly: mover via CFrame local mantendo HRP ancorado no servidor
             root.Anchored = true
             local newPos = root.Position + moveDir * dt
             root.CFrame = CFrame.new(newPos, newPos + cam.CFrame.LookVector)
@@ -981,7 +1090,7 @@ UserInputService.InputEnded:Connect(function(input)
 end)
 
 -- ============================================================
--- DESYNC (Anti Kick) + GHOST VISUAL + ANTI-MORTE REAL-TIME
+-- DESYNC + GHOST + ANTI-MORTE + DANO CONTANDO
 -- ============================================================
 destroyDesyncGhost = function()
     if State.DesyncGhost then
@@ -1003,13 +1112,8 @@ local function createDesyncGhost(serverCF)
 
         clone.Name = "DesyncGhost"
 
-        -- Remove scripts/humanoid e deixa apenas visual
         for _, d in ipairs(clone:GetDescendants()) do
-            if d:IsA("Script") or d:IsA("LocalScript") or d:IsA("ModuleScript") then
-                d:Destroy()
-            elseif d:IsA("Humanoid") then
-                d:Destroy()
-            elseif d:IsA("Highlight") or d:IsA("BillboardGui") then
+            if d:IsA("Script") or d:IsA("LocalScript") or d:IsA("ModuleScript") or d:IsA("Humanoid") or d:IsA("Tool") or d:IsA("Highlight") or d:IsA("BillboardGui") then
                 d:Destroy()
             elseif d:IsA("BasePart") then
                 d.Anchored = true
@@ -1070,7 +1174,6 @@ local function enforceDesyncProtection(char, root, hum)
     ensureCameraOnHumanoid(hum)
     setHardProtection(true)
 
-    -- Invulnerabilidade total em tempo real (impede morrer para players/servidor)
     pcall(function()
         if hum.MaxHealth < 1e9 then hum.MaxHealth = 1e9 end
         if hum.Health < hum.MaxHealth then hum.Health = hum.MaxHealth end
@@ -1089,8 +1192,7 @@ local function enforceDesyncProtection(char, root, hum)
         end
     end)
 
-    -- Trava posição no servidor (âncora local) se não estiver teleportando/resetando
-    if not State.Teleporting and not Config.ManualReset then
+    if not State.Teleporting and not State.ManualReset then
         if not root.Anchored then root.Anchored = true end
         root.Velocity = Vector3.zero
         root.AssemblyLinearVelocity = Vector3.zero
@@ -1111,7 +1213,7 @@ startDesync = function()
     State.DesyncGrounded = false
     State.DesyncOriginalMaxHealth = (hum.MaxHealth < 1e8) and hum.MaxHealth or 100
 
-    -- Proteção total
+    installNamecallHook()
     setHardProtection(true)
     ensureCameraOnHumanoid(hum)
 
@@ -1120,14 +1222,6 @@ startDesync = function()
     root.AssemblyLinearVelocity = Vector3.zero
     root.AssemblyAngularVelocity = Vector3.zero
     State.LastSafePosition = root.Position
-
-    -- Partes locais não colidem/não são query para evitar auto-hit e física
-    for _, p in ipairs(char:GetDescendants()) do
-        if p:IsA("BasePart") then
-            p.CanQuery = false
-            p.CanCollide = false
-        end
-    end
 
     enforceDesyncProtection(char, root, hum)
     createDesyncGhost(State.DesyncServerCFrame)
@@ -1149,14 +1243,8 @@ startDesync = function()
 
         enforceDesyncProtection(char, root, hum)
 
-        if State.Teleporting then
-            return
-        end
-
-        if Config.FlyEnabled then
-            -- Fly cuida do movimento via CFrame quando Desync está ligado
-            return
-        end
+        if State.Teleporting then return end
+        if Config.FlyEnabled then return end
 
         local cam = Workspace.CurrentCamera
         if not cam then return end
@@ -1186,7 +1274,6 @@ startDesync = function()
         local currentPos = root.Position
         local newPos = currentPos + moveDir * dt + Vector3.new(0, State.DesyncVelY * dt, 0)
 
-        -- Raycast de chão local (exclui char e ghost)
         local rayParams = RaycastParams.new()
         rayParams.FilterType = Enum.RaycastFilterType.Exclude
         local excludeList = { char }
@@ -1221,7 +1308,7 @@ startDesync = function()
         State.LastSafePosition = newPos
     end)
 
-    Library:Notify("Desync ativado — Ghost criado e protecao anti-morte real-time ativa!", 5)
+    Library:Notify("Desync ativado — Ghost criado, anti-morte e dano com spoof ativos!", 5)
 end
 
 stopDesync = function()
@@ -1233,52 +1320,60 @@ stopDesync = function()
         State.DesyncConnection = nil
     end
 
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+    -- Sincroniza de volta para o servidor ANTES de desancorar (evita morrer longe do ghost)
+    if root and State.DesyncServerCFrame then
+        pcall(function()
+            root.CFrame = State.DesyncServerCFrame
+            root.Velocity = Vector3.zero
+            root.AssemblyLinearVelocity = Vector3.zero
+        end)
+    end
+
     destroyDesyncGhost()
     State.DesyncServerCFrame = nil
     State.DesyncVelY = 0
     State.DesyncGrounded = false
 
-    local char = LocalPlayer.Character
-    if char then
-        for _, p in ipairs(char:GetDescendants()) do
-            if p:IsA("BasePart") then
-                p.CanQuery = true
-                p.CanCollide = true
-            end
-        end
-        local root = char:FindFirstChild("HumanoidRootPart")
-        if root then
-            pcall(function()
-                root.Anchored = false
-                root.Velocity = Vector3.zero
-                root.AssemblyLinearVelocity = Vector3.zero
-            end)
-            State.LastSafePosition = root.Position
-        end
-        local hum = char:FindFirstChildOfClass("Humanoid")
-        if hum then
-            ensureCameraOnHumanoid(hum)
-            if not Config.FlyEnabled and not Config.AntiFallAll then
-                local origMax = State.DesyncOriginalMaxHealth or 100
-                if origMax >= 1e8 then origMax = 100 end
-                pcall(function()
-                    hum.MaxHealth = origMax
-                    hum.Health = origMax
-                    hum.BreakJointsOnDeath = true
-                    hum.RequiresNeck = true
-                    hum:SetStateEnabled(Enum.HumanoidStateType.Dead, true)
-                    hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
-                    hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, true)
-                    hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, true)
-                    hum:SetStateEnabled(Enum.HumanoidStateType.Physics, true)
-                    hum:SetStateEnabled(Enum.HumanoidStateType.Freefall, true)
-                    hum:ChangeState(Enum.HumanoidStateType.Running)
-                end)
-                HardProtect.Enabled = false
-            end
-        end
+    if root then
+        pcall(function()
+            root.Anchored = false
+            root.Velocity = Vector3.zero
+            root.AssemblyLinearVelocity = Vector3.zero
+        end)
+        State.LastSafePosition = root.Position
     end
-    Library:Notify("Desync desativado — tudo limpo.", 3)
+    if hum then
+        ensureCameraOnHumanoid(hum)
+        local origMax = State.DesyncOriginalMaxHealth or 100
+        if origMax >= 1e8 or origMax <= 0 then origMax = 100 end
+        task.delay(2.5, function()
+            if not Config.DesyncEnabled and not Config.FlyEnabled and not Config.AntiFallAll then
+                local c = LocalPlayer.Character
+                local h = c and c:FindFirstChildOfClass("Humanoid")
+                if h and h.Parent then
+                    pcall(function()
+                        h.MaxHealth = origMax
+                        if h.Health > origMax then h.Health = origMax end
+                        h.BreakJointsOnDeath = true
+                        h.RequiresNeck = true
+                        h:SetStateEnabled(Enum.HumanoidStateType.Dead, true)
+                        h:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
+                        h:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, true)
+                        h:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, true)
+                        h:SetStateEnabled(Enum.HumanoidStateType.Physics, true)
+                        h:SetStateEnabled(Enum.HumanoidStateType.Freefall, true)
+                        h:ChangeState(Enum.HumanoidStateType.Running)
+                    end)
+                    HardProtect.Enabled = false
+                end
+            end
+        end)
+    end
+    Library:Notify("Desync desativado — posicao sincronizada com servidor, sem morte.", 3)
 end
 
 -- ============================================================
@@ -1328,7 +1423,7 @@ local function setBestBestAntiKick(state)
 end
 
 -- ============================================================
--- ANTI INPUT
+-- ANTI INPUT (fixo em 1000, sem slider)
 -- ============================================================
 local AntiInput = {Enabled = false, OldNewIndex = nil, OldPivotTo = nil, OldSetPrimaryPartCFrame = nil, Hooked = false}
 
@@ -2087,9 +2182,9 @@ CombatRight:AddToggle("Wallbang", {
 })
 CombatRight:AddButton({
     Text = "Debug: Capturar Tiro (5s)",
-    Tooltip = "Ativa captura 5s no F9 (nao liga Wallbang automaticamente agora).",
+    Tooltip = "Ativa captura 5s no F9 (Raycast/FindPartOnRay/Remotes).",
     Func = function()
-        installWallbangHooks()
+        installNamecallHook()
         State.DebugCaptureUntil = tick() + 5
         Library:Notify("Captura 5s ativada — atire e veja o F9", 5)
     end
@@ -2349,7 +2444,7 @@ CmdLeft:AddButton({Text = "Copy JobId", Func = function() if setclipboard then s
 CmdLeft:AddButton({Text = "Copy PlaceId", Func = function() if setclipboard then setclipboard(tostring(game.PlaceId)) end; Library:Notify("PlaceId copiado!", 3) end})
 
 -- ============================================================
--- ABA ANTI KICKS (com Desync)
+-- ABA ANTI KICKS (com Desync; Anti Input sem slider)
 -- ============================================================
 local AntiLeft = Tabs.AntiKicks:AddLeftGroupbox("Anti Kicks")
 local AntiRight = Tabs.AntiKicks:AddRightGroupbox("Anti Input / Desync")
@@ -2360,18 +2455,13 @@ AntiLeft:AddToggle("BestBestAntiKick", {Text = "Best Best Anti-Kick", Default = 
 AntiLeft:AddToggle("Desync", {
     Text = "Desync (Cliente x Servidor + Ghost + Anti-Morte)",
     Default = false,
-    Tooltip = "Trava sua posicao no servidor, cria Ghost visual e te deixa indestrutivel contra players enquanto ativo. WASD/Space/E move livre localmente.",
+    Tooltip = "Trava posicao no servidor, cria Ghost, impede morte e spoof de dano nos tiros. Sincroniza ao desligar.",
     Callback = function(v)
-        if v then
-            startDesync()
-        else
-            stopDesync()
-        end
+        if v then startDesync() else stopDesync() end
     end
 })
 
-AntiRight:AddToggle("AntiInput", {Text = "Anti Input", Default = false, Callback = function(v) Config.AntiInput = v; setAntiInput(v); if v then Library:Notify("Anti Input ativado!", 4) end end})
-AntiRight:AddSlider("AntiInputDist", {Text = "Distancia Max", Default = 50, Min = 10, Max = 200, Rounding = 0, Callback = function(v) Config.AntiInputMaxDistance = v end})
+AntiRight:AddToggle("AntiInput", {Text = "Anti Input (distancia fixa 1000)", Default = false, Callback = function(v) Config.AntiInput = v; setAntiInput(v); if v then Library:Notify("Anti Input ativado!", 4) end end})
 
 -- ============================================================
 -- FOV CIRCLE
@@ -2394,3 +2484,6 @@ SaveManager:LoadAutoloadConfig()
 
 ThemeManager:SetLibrary(Library)
 ThemeManager:ApplyToTab(Tabs.Client)
+
+-- Instala hook unificado no início para Desync/Debug funcionarem mesmo sem Wallbang
+installNamecallHook()
