@@ -1,7 +1,8 @@
 -- ============================================================
--- CHOCO HUB | Westbound — OBSIDIAN VERSION (FULL + FIX v13)
+-- CHOCO HUB | Westbound — OBSIDIAN VERSION (FULL + FIX v14)
+-- + FIX Aimbot Meu Time (Outlaw -> Outlaw / Cowboy -> Cowboy)
+-- + FIX Wallbang (não mexe mais nos remotes de dano)
 -- + Som no chat (79559653480628 em loop enquanto digita)
--- + Wallbang sem congelar (cache de inimigos + filtro de ray)
 -- ============================================================
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -117,9 +118,7 @@ local State = {
     CharacterParts = {}, OriginalCanCollide = {}, NoclipApplied = false,
     OldAnti267Namecall = nil, Anti267Hooked = false,
     FlyHumanoid = nil, OldIndexHook = nil, FloorSpoofInstalled = false,
-    -- v13: cache wallbang
     WallbangCache = {}, WallbangCacheTime = 0,
-    -- v13: chat sound
     ChatTypingSound = nil,
 }
 
@@ -170,7 +169,7 @@ local function playSoundById(soundId)
 end
 
 -- ============================================================
--- v13: CHAT TYPING SOUND (loop enquanto digita)
+-- CHAT TYPING SOUND (loop enquanto digita)
 -- ============================================================
 local CHAT_TYPING_SOUND_ID = "79559653480628"
 
@@ -217,7 +216,6 @@ UserInputService.TextBoxFocusReleased:Connect(function(textbox)
     stopChatTypingSound()
 end)
 
--- Fallback: heartbeat check (cobre casos onde events não disparam)
 task.spawn(function()
     local wasTyping = false
     while not State.ScriptClosed do
@@ -412,7 +410,7 @@ Players.PlayerRemoving:Connect(function(plr)
 end)
 
 -- ============================================================
--- HORSE (mesma lógica do v12)
+-- HORSE
 -- ============================================================
 local function isHorseModel(obj)
     if not obj or not obj:IsA("Model") then return false end
@@ -529,7 +527,7 @@ task.spawn(function()
 end)
 
 -- ============================================================
--- HARD PROTECTION (mesma coisa do v12)
+-- HARD PROTECTION
 -- ============================================================
 local HardProtect = {Enabled = false, HooksInstalled = false, OldTakeDamage = nil, OldChangeState = nil, OldBreakJoints = nil, OldNewIndex = nil, Connections = {}}
 
@@ -657,7 +655,7 @@ installFloorMaterialSpoof = function()
 end
 
 -- ============================================================
--- v13: WALLBANG COM CACHE (sem congelar)
+-- WALLBANG COM CACHE (sem congelar, sem mexer nos remotes de dano)
 -- ============================================================
 local WallbangReentrant = false
 
@@ -741,7 +739,6 @@ local function performWallbangRay(ray)
     local origin = ray.Origin
     local dir = ray.Direction
     if not origin or not dir then return nil end
-    -- v13: filtra raycasts curtos (aim/proximity) e para baixo (chão)
     if dir.Magnitude < 50 then return nil end
     if dir.Unit.Y < -0.8 then return nil end
 
@@ -807,46 +804,6 @@ local function isDamageRemote(remote)
         end
     end
     return false
-end
-
-local function spoofWallbangArgs(args)
-    local cam = Workspace.CurrentCamera; if not cam then return nil end
-    local origin = cam.CFrame.Position
-    local entry = findEnemyAimBased(origin)
-    if not entry then return nil end
-    local targetPart = entry.target
-    if not targetPart or not targetPart.Parent then return nil end
-
-    local spoofPos = targetPart.Position
-    local spoofDir = Vector3.new(0.1, 0, 0)
-    local changed = false
-    local newArgs = {}
-    for i, arg in ipairs(args) do
-        local newArg = arg; local t = typeof(arg)
-        if t == "Vector3" then
-            if arg.Magnitude > 5 then newArg = spoofPos; changed = true
-            elseif arg.Magnitude > 0.01 then newArg = spoofDir; changed = true end
-        elseif t == "Ray" then
-            newArg = Ray.new(spoofPos, spoofDir); changed = true
-        elseif t == "CFrame" then
-            newArg = CFrame.new(spoofPos); changed = true
-        elseif t == "table" then
-            local copied = false; local newTable = {}
-            for k, v in pairs(arg) do
-                local vt = typeof(v); local nv = v
-                if vt == "Vector3" then
-                    if v.Magnitude > 5 then nv = spoofPos; copied = true
-                    elseif v.Magnitude > 0.01 then nv = spoofDir; copied = true end
-                elseif vt == "Ray" then nv = Ray.new(spoofPos, spoofDir); copied = true
-                elseif vt == "CFrame" then nv = CFrame.new(spoofPos); copied = true end
-                newTable[k] = nv
-            end
-            if copied then newArg = newTable; changed = true end
-        end
-        newArgs[i] = newArg
-    end
-    if changed then return newArgs end
-    return nil
 end
 
 local function spoofDesyncArgs(args)
@@ -962,12 +919,12 @@ installNamecallHook = function()
                 end
             end
 
-            if (Config.DesyncEnabled or Config.Wallbang) and (method == "FireServer" or method == "InvokeServer") then
+            -- FIX v14: Wallbang NÃO mexe mais nos remotes de dano.
+            -- Só o Desync continua podendo ajustar posição do disparo.
+            if Config.DesyncEnabled and (method == "FireServer" or method == "InvokeServer") then
                 if isDamageRemote(self) then
                     local args = {...}
-                    local newArgs = nil
-                    if Config.Wallbang then newArgs = spoofWallbangArgs(args) end
-                    if not newArgs and Config.DesyncEnabled then newArgs = spoofDesyncArgs(args) end
+                    local newArgs = spoofDesyncArgs(args)
                     if newArgs then return oldNamecall(self, table.unpack(newArgs)) end
                 end
             end
@@ -982,8 +939,8 @@ local function setWallbang(state)
     Config.Wallbang = state
     if state then
         installNamecallHook()
-        refreshWallbangCache() -- v13: pré-aquece o cache
-        Library:Notify("Wallbang v13 ativado — cache de inimigos (sem congelar). Abra F9 se quiser debug.", 5)
+        refreshWallbangCache()
+        Library:Notify("Wallbang v14 ativado — raycast livre, remotes de dano intactos.", 5)
     else
         Library:Notify("Wallbang desativado.", 2)
     end
@@ -1029,7 +986,7 @@ local function enforceFallProtection()
 end
 
 -- ============================================================
--- FLY (mesma coisa v12)
+-- FLY
 -- ============================================================
 local FlyKeys = {W=false, A=false, S=false, D=false, E=false, Shift=false, Space=false}
 
@@ -1206,7 +1163,7 @@ UserInputService.InputEnded:Connect(function(input)
 end)
 
 -- ============================================================
--- DESYNC (mesma coisa do v12, resumida)
+-- DESYNC
 -- ============================================================
 destroyDesyncGhost = function()
     if State.DesyncGhost then pcall(function() State.DesyncGhost:Destroy() end); State.DesyncGhost = nil end
@@ -1765,7 +1722,6 @@ end)
 
 -- ============================================================
 -- AIMBOT / ESP / TP ANIMAL / WALKFLING / DAY-NIGHT / XRAY
--- (mesma lógica do v12)
 -- ============================================================
 local function updateAimbot()
     if State.ScriptClosed then return end
@@ -1779,19 +1735,34 @@ local function updateAimbot()
     local localTeam = getTeamType(LocalPlayer)
     local bestModel, bestRoot, bestDist = nil, nil, Config.MaxDistance
 
+    -- FIX v14: Meu Time agora funciona em 3 modos:
+    --   "Cowboy" -> mira SOMENTE Cowboy (mesmo que você seja Cowboy)
+    --   "Outlaw" -> mira SOMENTE Outlaw (mesmo que você seja Outlaw)
+    --   "All"    -> usa TeamCheck (não mira no mesmo time)
+    -- Sempre ignora Civilian/Neutral.
     if Config.AimbotPlayers then
         for _, p in ipairs(Players:GetPlayers()) do
             if p ~= LocalPlayer and isAlive(p.Character) then
                 local teamType = getTeamType(p)
                 local skip = false
-                if teamType == "Neutral" then skip = true end
-                if not skip and localTeam ~= "Neutral" and teamType == localTeam then skip = true end
+
+                if teamType == "Neutral" then
+                    skip = true
+                end
+
                 if not skip then
                     local sel = Config.MyTeam
-                    if sel == "All" then skip = false
-                    elseif sel == "Cowboy" then if teamType ~= "Cowboy" then skip = true end
-                    elseif sel == "Outlaw" then if teamType ~= "Outlaw" then skip = true end end
+                    if sel == "Cowboy" then
+                        if teamType ~= "Cowboy" then skip = true end
+                    elseif sel == "Outlaw" then
+                        if teamType ~= "Outlaw" then skip = true end
+                    else
+                        if Config.TeamCheck and localTeam ~= "Neutral" and teamType == localTeam then
+                            skip = true
+                        end
+                    end
                 end
+
                 if not skip then
                     local r = getRoot(p.Character)
                     if r then
@@ -2182,14 +2153,14 @@ local CombatLeft  = Tabs.Combat:AddLeftGroupbox("Aimbot")
 local CombatRight = Tabs.Combat:AddRightGroupbox("Wallbang")
 CombatLeft:AddToggle("AimbotPlayers", {Text = "Aimbot Jogadores", Default = false, Callback = function(v) Config.AimbotPlayers = v end})
 CombatLeft:AddToggle("AimbotAnimals", {Text = "Aimbot Animais", Default = false, Callback = function(v) Config.AimbotAnimals = v end})
-CombatLeft:AddToggle("TeamCheck", {Text = "Team Check", Default = true, Callback = function(v) Config.TeamCheck = v end})
-CombatLeft:AddDropdown("MyTeam", {Text = "Alvo", Values = {"All","Cowboy","Outlaw"}, Default = 1, Multi = false, Callback = function(v) Config.MyTeam = v end})
+CombatLeft:AddToggle("TeamCheck", {Text = "Team Check (vale quando Alvo = All)", Default = true, Callback = function(v) Config.TeamCheck = v end})
+CombatLeft:AddDropdown("MyTeam", {Text = "Alvo", Values = {"All","Cowboy","Outlaw"}, Default = 1, Multi = false, Tooltip = "Cowboy = só mira Cowboy | Outlaw = só mira Outlaw | All = usa TeamCheck", Callback = function(v) Config.MyTeam = v end})
 CombatLeft:AddDropdown("AimbotAnimalFilter", {Text = "Filtro Animal", Values = {"All","Legendary","Rare","Wolf","Coyote","Bison","Bear","GrizzlyBear","BlackBear","Deer","Fox","Moose","Boar","Rabbit"}, Default = 1, Multi = false, Callback = function(v) Config.AimbotSpecificAnimal = v end})
 CombatLeft:AddDropdown("AimMode", {Text = "Modo de Mira", Values = {"Auto-Lock","Hold"}, Default = 1, Multi = false, Callback = function(v) Config.AimMode = v end})
 CombatLeft:AddSlider("AimbotFOV", {Text = "FOV", Default = 350, Min = 20, Max = 800, Rounding = 0, Callback = function(v) Config.FOV = v end})
 CombatLeft:AddSlider("AimbotSmooth", {Text = "Suavizacao", Default = 1, Min = 0.05, Max = 1, Rounding = 2, Callback = function(v) Config.Smoothness = v end})
 CombatLeft:AddSlider("AimbotDistance", {Text = "Distancia Max", Default = 500, Min = 50, Max = 3000, Rounding = 0, Callback = function(v) Config.MaxDistance = v end})
-CombatRight:AddToggle("Wallbang", {Text = "Wallbang v13 (cache, sem congelar)", Default = false, Tooltip = "Atravessa paredes. Cache de inimigos evita travar.", Callback = function(v) setWallbang(v) end})
+CombatRight:AddToggle("Wallbang", {Text = "Wallbang v14 (raycast livre)", Default = false, Tooltip = "Atravessa paredes sem mexer nos remotes de dano.", Callback = function(v) setWallbang(v) end})
 CombatRight:AddButton({Text = "Debug: Capturar Tiro (5s)", Func = function() installNamecallHook(); State.DebugCaptureUntil = tick() + 5; Library:Notify("Captura 5s ativada", 5) end})
 CombatRight:AddButton({Text = "Debug: Listar Remotes de Arma", Func = function()
     print("=== REMOTES DE ARMA ==="); local count = 0
@@ -2259,7 +2230,7 @@ PlayerLeft:AddToggle("Fly", {Text = "Fly AGRESSIVO v12 [E sobe | SHIFT desce]", 
     end
 end})
 PlayerLeft:AddSlider("FlySpeed", {Text = "Velocidade do Fly", Default = 80, Min = 20, Max = 300, Rounding = 0, Callback = function(v) Config.FlySpeed = v end})
-PlayerLeft:AddToggle("Noclip", {Text = "Noclip (otimizado)", Default = false, Callback = function(v) Config.Noclip = v end})
+PlayerLeft:AddToggle("Noclip", {Text = "Noclip", Default = false, Callback = function(v) Config.Noclip = v end})
 PlayerLeft:AddToggle("AntiFall", {Text = "Anti Fall", Default = false, Callback = function(v)
     Config.AntiFallAll = v
     if v then
@@ -2279,25 +2250,19 @@ PlayerLeft:AddToggle("AntiFall", {Text = "Anti Fall", Default = false, Callback 
         Library:Notify("Anti Fall ativado!", 3)
     end
 end})
-PlayerRight:AddButton({Text = "Teleportar para o Meu Cavalo", Func = function() teleportToMyHorse() end})
-PlayerRight:AddButton({Text = "Desmontar", Func = function()
-    local char = LocalPlayer.Character
-    if char then
-        local hum = char:FindFirstChildOfClass("Humanoid")
-        if hum then hum.Sit = false; State.HorseMounted = false; State.FallbackMounted = false; Library:Notify("Desmontado!", 3) end
-    end
-end})
-PlayerRight:AddDropdown("TPRarity", {Text = "Raridade", Values = {"All","Legendary","Rare","Comum"}, Default = 1, Multi = false, Callback = function(v) Config.AnimalTPRarity = v end})
+
+PlayerRight:AddButton({Text = "TP para Meu Cavalo", Func = function() teleportToMyHorse() end})
+PlayerRight:AddDropdown("AnimalRarity", {Text = "Raridade do Animal", Values = {"All","Legendary","Rare","Comum"}, Default = 2, Multi = false, Callback = function(v) Config.AnimalTPRarity = v end})
 PlayerRight:AddButton({Text = "TP Animal", Func = function() teleportToNearestAnimalByRarity(Config.AnimalTPRarity) end})
-PlayerRight:AddSlider("TPSpeed", {Text = "Velocidade do TP", Default = 350, Min = 100, Max = 800, Rounding = 0, Callback = function(v) Config.TeleportSpeed = v end})
-PlayerRight:AddButton({Text = "Parar TP", Func = function() stopTeleport(); Library:Notify("TP parado!", 2) end})
+PlayerRight:AddButton({Text = "Parar TP", Func = function() stopTeleport(); Library:Notify("TP: parado!", 2) end})
 
 -- CLIENT
-local ClientLeft  = Tabs.Client:AddLeftGroupbox("Notificacoes / Tempo")
-local ClientRight = Tabs.Client:AddRightGroupbox("Visual / Performance")
-ClientLeft:AddToggle("JoinLeaveNotify", {Text = "Notificacoes de Entrada/Saida (com som)", Default = false, Callback = function(v) Config.JoinLeaveNotify = v; if v then ensureNotifyGui(); Library:Notify("Notificacoes + sons ativados.", 3) end end})
-ClientLeft:AddToggle("ForceDay", {Text = "Day Time", Default = false, Callback = function(v) setForceTime(v and "day" or nil) end})
-ClientLeft:AddToggle("ForceNight", {Text = "Night Time", Default = false, Callback = function(v) setForceTime(v and "night" or nil) end})
+local ClientLeft  = Tabs.Client:AddLeftGroupbox("Notificacoes")
+local ClientRight = Tabs.Client:AddRightGroupbox("Visual")
+ClientLeft:AddToggle("JoinLeaveNotify", {Text = "Notificacoes de Entrada/Saida", Default = false, Callback = function(v)
+    Config.JoinLeaveNotify = v
+    if v then ensureNotifyGui(); Library:Notify("Notificacoes ativadas", 3) end
+end})
 ClientRight:AddSlider("CameraFOV", {Text = "FOV Camera", Default = 70, Min = 40, Max = 120, Rounding = 0, Callback = function(v) Config.CameraFOV = v; if Workspace.CurrentCamera then Workspace.CurrentCamera.FieldOfView = v end end})
 ClientRight:AddToggle("Fullbright", {Text = "Fullbright", Default = false, Callback = function(v) setFullbright(v) end})
 ClientRight:AddToggle("Xray", {Text = "Xray", Default = false, Callback = function(v) setXray(v) end})
@@ -2309,26 +2274,41 @@ ClientRight:AddButton({Text = "FPS Boost", Func = function()
         if v:IsA("Texture") or v:IsA("Decal") then v:Destroy() end
     end
     settings().Rendering.QualityLevel = 1
-    Lighting.GlobalShadows = false; Lighting.FogEnd = 1000000
+    Lighting.GlobalShadows = false
+    Lighting.FogEnd = 1000000
     Library:Notify("FPS Boost ativado!", 4)
 end})
 
--- COMMANDS
+-- COMANDOS
 local CmdLeft  = Tabs.Commands:AddLeftGroupbox("Fling / Utilidades")
-local CmdRight = Tabs.Commands:AddRightGroupbox("Goto Seguro")
+local CmdRight = Tabs.Commands:AddRightGroupbox("Goto / Extras")
 CmdLeft:AddToggle("WalkFling", {Text = "WalkFling", Default = false, Callback = function(v) if v then startWalkFling() else stopWalkFling() end end})
 CmdLeft:AddButton({Text = "Rejoin Server", Func = function() game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer) end})
 CmdLeft:AddButton({Text = "Server Hop", Func = function()
-    local ts = game:GetService("TeleportService"); local hs = game:GetService("HttpService"); local servers = {}
-    local ok, req = pcall(function() return game:HttpGet("https://games.roblox.com/v1/games/"..game.PlaceId.."/servers/Public?sortOrder=Asc&limit=100") end)
-    if not ok then return end
+    local ts = game:GetService("TeleportService")
+    local hs = game:GetService("HttpService")
+    local servers = {}
+    local req = game:HttpGet("https://games.roblox.com/v1/games/"..game.PlaceId.."/servers/Public?sortOrder=Asc&limit=100")
     local data = hs:JSONDecode(req)
-    for _, v in pairs(data.data) do if v.playing < v.maxPlayers and v.id ~= game.JobId then table.insert(servers, v.id) end end
+    for _, v in pairs(data.data) do
+        if v.playing < v.maxPlayers and v.id ~= game.JobId then table.insert(servers, v.id) end
+    end
     if #servers > 0 then ts:TeleportToPlaceInstance(game.PlaceId, servers[math.random(1, #servers)], LocalPlayer) end
 end})
-CmdRight:AddButton({Text = "Goto Proximo (SUAVE)", Func = function()
-    local char = LocalPlayer.Character; if not char then return end
-    local myRoot = char:FindFirstChild("HumanoidRootPart"); if not myRoot then return end
+
+local gotoDropdownOptions = {"Nenhum"}
+for _, p in ipairs(Players:GetPlayers()) do
+    if p ~= LocalPlayer then table.insert(gotoDropdownOptions, p.Name) end
+end
+
+CmdRight:AddDropdown("GotoTarget", {Text = "Jogador", Values = gotoDropdownOptions, Default = 1, Multi = false, Callback = function(v)
+    if v and v ~= "Nenhum" then Config.GotoTarget = v else Config.GotoTarget = nil end
+end})
+CmdRight:AddButton({Text = "Goto Proximo", Func = function()
+    local char = LocalPlayer.Character
+    if not char then return end
+    local myRoot = char:FindFirstChild("HumanoidRootPart")
+    if not myRoot then return end
     local closestPlayer, closestRoot, dist = nil, nil, math.huge
     for _, p in ipairs(Players:GetPlayers()) do
         if p ~= LocalPlayer and p.Character then
@@ -2341,34 +2321,23 @@ CmdRight:AddButton({Text = "Goto Proximo (SUAVE)", Func = function()
     end
     if closestRoot then
         local ok, msg = safeGoto(closestRoot)
-        Library:Notify(msg.." ("..math.floor(dist).."m)", 3)
-    else Library:Notify("Nenhum jogador proximo.", 3) end
+        Library:Notify("Goto: "..tostring(msg).." ("..math.floor(dist).."m)", 3)
+    else Library:Notify("Goto: nenhum jogador proximo.", 3) end
 end})
-local function getOtherPlayerList()
-    local list = {"Nenhum"}
-    for _, p in ipairs(Players:GetPlayers()) do if p ~= LocalPlayer then table.insert(list, p.Name) end end
-    return list
-end
-local GotoDropdown = CmdRight:AddDropdown("GotoTarget", {Text = "Jogador", Values = getOtherPlayerList(), Default = 1, Multi = false, Callback = function(v) if v and v ~= "Nenhum" then Config.GotoTarget = v else Config.GotoTarget = nil end end})
-Players.PlayerAdded:Connect(function() task.wait(0.3); pcall(function() if GotoDropdown and GotoDropdown.SetValues then GotoDropdown:SetValues(getOtherPlayerList()) end end) end)
-Players.PlayerRemoving:Connect(function(leaving)
-    task.wait(0.3); pcall(function() if GotoDropdown and GotoDropdown.SetValues then GotoDropdown:SetValues(getOtherPlayerList()) end end)
-    if Config.GotoTarget == leaving.Name then Config.GotoTarget = nil end
-end)
-CmdRight:AddButton({Text = "Atualizar Lista", Func = function() pcall(function() if GotoDropdown and GotoDropdown.SetValues then GotoDropdown:SetValues(getOtherPlayerList()) end end); Library:Notify("Lista atualizada!", 2) end})
-CmdRight:AddButton({Text = "Goto Selecionado (SUAVE)", Func = function()
+CmdRight:AddButton({Text = "Goto Selecionado", Func = function()
     local targetName = Config.GotoTarget
-    if not targetName then Library:Notify("Selecione um jogador!", 3); return end
+    if not targetName then Library:Notify("Goto: selecione um jogador!", 3); return end
     local plr = Players:FindFirstChild(targetName)
     if plr and plr.Character then
         local r = plr.Character:FindFirstChild("HumanoidRootPart")
-        if r then local ok, msg = safeGoto(r); Library:Notify(msg.." -> "..targetName, 3)
-        else Library:Notify("Alvo sem root!", 3) end
-    else Library:Notify("Jogador nao encontrado!", 3) end
+        if r then
+            local ok, msg = safeGoto(r)
+            Library:Notify("Goto: "..tostring(msg).." -> "..targetName, 3)
+        else Library:Notify("Goto: alvo sem root!", 3) end
+    else Library:Notify("Goto: jogador nao encontrado!", 3) end
 end})
-CmdRight:AddButton({Text = "Parar TP", Func = function() stopTeleport(); Library:Notify("TP parado!", 2) end})
-CmdLeft:AddButton({Text = "Reset Character", Func = function()
-    if Config.DesyncEnabled then stopDesync() end
+CmdRight:AddButton({Text = "Parar TP", Func = function() stopTeleport(); Library:Notify("TP: parado!", 2) end})
+CmdRight:AddButton({Text = "Reset Character", Func = function()
     State.ManualReset = true
     local char = LocalPlayer.Character
     if char then
@@ -2379,84 +2348,37 @@ CmdLeft:AddButton({Text = "Reset Character", Func = function()
     Library:Notify("Reset ativado.", 3)
     task.delay(5, function() State.ManualReset = false end)
 end})
-CmdLeft:AddButton({Text = "Infinite Jump", Func = function()
+CmdRight:AddButton({Text = "Infinite Jump", Func = function()
     UserInputService.JumpRequest:Connect(function()
         local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
         if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
     end)
     Library:Notify("Infinite Jump ativado!", 4)
 end})
-CmdLeft:AddButton({Text = "Copy JobId", Func = function() if setclipboard then setclipboard(game.JobId) end; Library:Notify("JobId copiado!", 3) end})
-CmdLeft:AddButton({Text = "Copy PlaceId", Func = function() if setclipboard then setclipboard(tostring(game.PlaceId)) end; Library:Notify("PlaceId copiado!", 3) end})
+CmdRight:AddButton({Text = "Copy JobId", Func = function() if setclipboard then setclipboard(game.JobId) end; Library:Notify("JobId copiado!", 3) end})
+CmdRight:AddButton({Text = "Copy PlaceId", Func = function() if setclipboard then setclipboard(tostring(game.PlaceId)) end; Library:Notify("PlaceId copiado!", 3) end})
 
 -- ANTI KICKS
-local AntiLeft = Tabs.AntiKicks:AddLeftGroupbox("Anti Kicks")
-local AntiRight = Tabs.AntiKicks:AddRightGroupbox("Anti Input / Desync")
-AntiLeft:AddToggle("BestAntiKick", {Text = "Best Anti-Kick", Default = false, Callback = function(v) toggleBestAntiKick(v) end})
-AntiLeft:AddToggle("BestBestAntiKick", {Text = "Best Best Anti-Kick", Default = false, Callback = function(v) setBestBestAntiKick(v); if v then Library:Notify("Best Best Anti-Kick ativado!", 4) end end})
-AntiLeft:AddToggle("BestBestBestAntiKick", {Text = "Best Best Best Anti-Kick (tudo + Anti Input 1000)", Default = false, Tooltip = "Ativa os 2 anti-kicks + Anti Input 1000.", Callback = function(v) setBestBestBestAntiKick(v) end})
-AntiLeft:AddToggle("Desync", {Text = "Desync (Cliente x Servidor + Ghost + Anti-Morte)", Default = false, Tooltip = "Trava posição no servidor, cria Ghost, impede morte, spoof de dano e anti-fall.", Callback = function(v) if v then startDesync() else stopDesync() end end})
-AntiRight:AddToggle("AntiInput", {Text = "Anti Input (1000, bloqueia teleporte no Fly)", Default = false, Callback = function(v) Config.AntiInput = v; setAntiInput(v); if v then Library:Notify("Anti Input ativado!", 4) end end})
+local AKLeft  = Tabs.AntiKicks:AddLeftGroupbox("Anti Kicks")
+local AKRight = Tabs.AntiKicks:AddRightGroupbox("Anti Input / Desync")
+AKLeft:AddToggle("BestAntiKick", {Text = "Best Anti-Kick", Default = false, Callback = function(v) toggleBestAntiKick(v) end})
+AKLeft:AddToggle("BestBestAntiKick", {Text = "Best Best Anti-Kick", Default = false, Callback = function(v) setBestBestAntiKick(v); if v then Library:Notify("Best Best Anti-Kick ativado!", 4) end end})
+AKLeft:AddToggle("BestBestBestAntiKick", {Text = "Best Best Best Anti-Kick", Default = false, Callback = function(v) setBestBestBestAntiKick(v) end})
+AKRight:AddToggle("AntiInput", {Text = "Anti Input", Default = false, Callback = function(v) Config.AntiInput = v; setAntiInput(v); if v then Library:Notify("Anti Input ativado!", 4) end end})
+AKRight:AddSlider("AntiInputMax", {Text = "Distancia Max", Default = 1000, Min = 10, Max = 2000, Rounding = 0, Callback = function(v) Config.AntiInputMaxDistance = v end})
+AKRight:AddToggle("Desync", {Text = "Desync (Ghost Mode)", Default = false, Tooltip = "Personagem fica ancorado no cliente, servidor ve a ghost. Ative Anti Fall junto.", Callback = function(v)
+    if v then startDesync() else stopDesync() end
+end})
 
--- FOV CIRCLE
+-- ============================================================
+-- INIT
+-- ============================================================
 pcall(function()
     local c = Drawing.new("Circle")
-    c.Thickness = 2; c.NumSides = 60; c.Transparency = 0.6; c.Filled = false
-    c.Color = Color3.fromRGB(255,255,255)
+    c.Thickness = 2
+    c.NumSides = 60
+    c.Transparency = 0.6
+    c.Filled = false
+    c.Color = Color3.fromRGB(255, 255, 255)
     State.FOVCircle = c
-end)
-
-SaveManager:SetLibrary(Library)
-SaveManager:SetIgnoreIndexes({})
-SaveManager:SetFolder("ChocoHub")
-SaveManager:BuildConfigSection(Tabs.Client)
-SaveManager:LoadAutoloadConfig()
-ThemeManager:SetLibrary(Library)
-ThemeManager:ApplyToTab(Tabs.Client)
-
-installNamecallHook()
-installFloorMaterialSpoof()
-
--- ============================================================
--- RIGHT SHIFT FECHA O SCRIPT
--- ============================================================
-local function closeScript()
-    if State.ScriptClosed then return end
-    State.ScriptClosed = true
-    stopChatTypingSound()
-    if State.DesyncConnection then pcall(function() State.DesyncConnection:Disconnect() end) end
-    if State.FlyConnection then pcall(function() State.FlyConnection:Disconnect() end) end
-    if Teleport.Connection then pcall(function() Teleport.Connection:Disconnect() end) end
-    if State.DayNightConnection then pcall(function() State.DayNightConnection:Disconnect() end) end
-    if State.FullbrightConnection then pcall(function() State.FullbrightConnection:Disconnect() end) end
-    if State.NotifyGui then pcall(function() State.NotifyGui:Destroy() end) end
-    pcall(function()
-        if Window then
-            if Window.Destroy then Window:Destroy() end
-            Window.Toggle = function() end; Window.Show = function() end; Window.Hide = function() end
-        end
-    end)
-    pcall(function()
-        if Library then
-            if Library.Destroy then Library:Destroy() end
-            Library.Toggle = function() end
-        end
-    end)
-    pcall(function()
-        local parent = (gethui and gethui()) or game:GetService("CoreGui")
-        for _, gui in ipairs(parent:GetChildren()) do
-            if gui:IsA("ScreenGui") then
-                local n = gui.Name:lower()
-                if n:find("obsidian") or n:find("library") or n:find("rayfield") then gui:Destroy() end
-            end
-        end
-    end)
-    if State.FOVCircle then pcall(function() State.FOVCircle:Remove() end) end
-    destroyFlyGround(); destroyDesyncGhost()
-    if State.NoclipApplied then State.NoclipApplied = false; applyNoclipToCharacter(false) end
-end
-
-UserInputService.InputBegan:Connect(function(input, gp)
-    if gp then return end
-    if input.KeyCode == Enum.KeyCode.RightShift then closeScript() end
 end)
