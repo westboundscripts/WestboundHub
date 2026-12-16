@@ -1,5 +1,5 @@
 -- ============================================================
--- CHOCO HUB | Westbound — OBSIDIAN VERSION (FULL + FIXES)
+-- CHOCO HUB | Westbound — OBSIDIAN VERSION (FULL + FIXES + FLY AGRESSIVO)
 -- ============================================================
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -133,6 +133,7 @@ local State = {
     LastSafePosition = nil, SpawnGraceUntil = 0,
     ManualReset = false, HorseMounted = false, FallbackMounted = false,
     FlyBodyVelocity = nil, FlyBodyGyro = nil, FlyConnection = nil,
+    FlyGroundPart = nil, FlyDeathShieldConn = nil,
     OriginalFallenDestroyHeight = Workspace.FallenPartsDestroyHeight,
     RaycastHookInstalled = false,
     WallbangInstalled = false,
@@ -214,7 +215,7 @@ local function getTeamType(plr)
 end
 
 -- ============================================================
--- ANIMAL NAME / FILTER (FIX #2 — Legendary funcionando)
+-- ANIMAL NAME / FILTER
 -- ============================================================
 local function isAnimalName(name)
     if not name then return false end
@@ -228,12 +229,10 @@ local function isAnimalName(name)
     return false
 end
 
--- FIX #2: filtro case-insensitive + equivalência PT/EN
 local function matchesAnimalFilter(name, filter)
     if not filter or filter == "All" then return true end
     local n = name:lower()
     local f = filter:lower()
-
     if f == "legendary" or f == "lendario" or f == "lendário" then
         return (n:find("legendary") ~= nil) or (n:find("lendario") ~= nil) or (n:find("lendário") ~= nil)
     end
@@ -756,8 +755,7 @@ local function setHardProtection(state)
 end
 
 -- ============================================================
--- WALLBANG AGRESSIVO (FIX #3)
--- Filtro Include = SÓ jogadores + animais → paredes invisíveis
+-- WALLBANG AGRESSIVO
 -- ============================================================
 local WallbangReentrant = false
 
@@ -791,7 +789,6 @@ local function installAggressiveWallbang()
             local method = getnamecallmethod()
 
             if Config.Wallbang then
-                -- 1) Workspace:Raycast(origem, dir, params?) — API moderna
                 if method == "Raycast" then
                     local args = {...}
                     local origin = args[1]
@@ -804,7 +801,6 @@ local function installAggressiveWallbang()
                     return oldNamecall(self, origin, direction, newParams)
                 end
 
-                -- 2) FindPartOnRay (API antiga) + variações
                 if method == "FindPartOnRay"
                    or method == "FindPartOnRayWithIgnoreList"
                    or method == "FindPartOnRayWithWhitelist" then
@@ -847,48 +843,8 @@ local function setWallbang(state)
 end
 
 -- ============================================================
--- FLY PROTECTION / ANTI FALL
+-- ANTI FALL (fall protection normal)
 -- ============================================================
-local function enforceFlyProtection()
-    if not Config.FlyEnabled then return end
-    local char = LocalPlayer.Character; if not char then return end
-    local hum = char:FindFirstChildOfClass("Humanoid"); if not hum then return end
-
-    if not HardProtect.Enabled or not HardProtect.HooksInstalled then setHardProtection(true) end
-
-    pcall(function() Workspace.FallenPartsDestroyHeight = -math.huge end)
-    pcall(function()
-        if hum.MaxHealth < 1e9 then hum.MaxHealth = 1e9 end
-        if hum.Health < hum.MaxHealth then hum.Health = hum.MaxHealth end
-    end)
-    pcall(function()
-        hum.BreakJointsOnDeath = false
-        hum.RequiresNeck = false
-    end)
-    pcall(function()
-        hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
-        hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
-        hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
-        hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, false)
-        hum:SetStateEnabled(Enum.HumanoidStateType.Physics, false)
-        hum:SetStateEnabled(Enum.HumanoidStateType.Freefall, false)
-    end)
-
-    if hum.PlatformStand then pcall(function() hum.PlatformStand = false end) end
-
-    pcall(function()
-        local s = hum:GetState()
-        if s == Enum.HumanoidStateType.Dead or s == Enum.HumanoidStateType.Freefall
-           or s == Enum.HumanoidStateType.Physics or s == Enum.HumanoidStateType.FallingDown
-           or s == Enum.HumanoidStateType.Ragdoll or s == Enum.HumanoidStateType.PlatformStanding then
-            hum:ChangeState(Enum.HumanoidStateType.Running)
-        end
-    end)
-
-    local root = char:FindFirstChild("HumanoidRootPart")
-    if root and root.Anchored then pcall(function() root.Anchored = false end) end
-end
-
 local function enforceFallProtection()
     if not Config.AntiFallAll then return end
     if State.ManualReset then return end
@@ -939,11 +895,129 @@ local function enforceFallProtection()
 end
 
 -- ============================================================
--- FLY (FIX #1) — E = subir | SHIFT = descer | W/A/S/D = horizontal
+-- FLY AGRESSIVO (anti-detecção de solo + anti-death)
 -- ============================================================
 local FlyKeys = {W=false, A=false, S=false, D=false, E=false, Shift=false, Space=false}
 
+local function ensureFlyGround(root)
+    if not root or not root.Parent then return end
+    if State.FlyGroundPart and State.FlyGroundPart.Parent then
+        State.FlyGroundPart.CFrame = CFrame.new(root.Position - Vector3.new(0, 3, 0))
+        return
+    end
+    local p = Instance.new("Part")
+    p.Name = "FlyGround"
+    p.Size = Vector3.new(10, 1, 10)
+    p.Transparency = 1
+    p.CanCollide = false
+    p.Anchored = true
+    p.Parent = Workspace
+    State.FlyGroundPart = p
+end
+
+local function destroyFlyGround()
+    if State.FlyGroundPart then
+        pcall(function() State.FlyGroundPart:Destroy() end)
+        State.FlyGroundPart = nil
+    end
+end
+
+local function installFlyDeathShield()
+    if State.FlyDeathShieldConn then return end
+    local char = LocalPlayer.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+
+    State.FlyDeathShieldConn = hum.HealthChanged:Connect(function(health)
+        if not Config.FlyEnabled then return end
+        if State.ManualReset then return end
+        if health <= 0 then
+            pcall(function()
+                hum.MaxHealth = 1e9
+                hum.Health = 1e9
+            end)
+        end
+    end)
+
+    local diedConn = hum.Died:Connect(function()
+        if not Config.FlyEnabled then return end
+        if State.ManualReset then return end
+        pcall(function()
+            hum.MaxHealth = 1e9
+            hum.Health = 1e9
+            hum:ChangeState(Enum.HumanoidStateType.Running)
+        end)
+    end)
+    table.insert(HardProtect.Connections, diedConn)
+
+    pcall(function()
+        if hookfunction and hum.TakeDamage then
+            local old = hum.TakeDamage
+            hookfunction(hum.TakeDamage, newcclosure(function(self, amount)
+                if Config.FlyEnabled and isLocalHumanoid(self) and not State.ManualReset then
+                    return
+                end
+                return old(self, amount)
+            end))
+        end
+    end)
+end
+
+local function removeFlyDeathShield()
+    if State.FlyDeathShieldConn then
+        pcall(function() State.FlyDeathShieldConn:Disconnect() end)
+        State.FlyDeathShieldConn = nil
+    end
+end
+
+local function enforceFlyProtection()
+    if not Config.FlyEnabled then return end
+    local char = LocalPlayer.Character; if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid"); if not hum then return end
+    local root = char:FindFirstChild("HumanoidRootPart"); if not root then return end
+
+    ensureFlyGround(root)
+    installFlyDeathShield()
+
+    if not HardProtect.Enabled or not HardProtect.HooksInstalled then setHardProtection(true) end
+
+    pcall(function() Workspace.FallenPartsDestroyHeight = -math.huge end)
+    pcall(function()
+        if hum.MaxHealth < 1e9 then hum.MaxHealth = 1e9 end
+        if hum.Health < hum.MaxHealth then hum.Health = hum.MaxHealth end
+    end)
+    pcall(function()
+        hum.BreakJointsOnDeath = false
+        hum.RequiresNeck = false
+    end)
+    pcall(function()
+        hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.Physics, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.Freefall, false)
+    end)
+
+    if hum.PlatformStand then pcall(function() hum.PlatformStand = false end) end
+
+    pcall(function()
+        local s = hum:GetState()
+        if s == Enum.HumanoidStateType.Dead or s == Enum.HumanoidStateType.Freefall
+           or s == Enum.HumanoidStateType.Physics or s == Enum.HumanoidStateType.FallingDown
+           or s == Enum.HumanoidStateType.Ragdoll or s == Enum.HumanoidStateType.PlatformStanding then
+            hum:ChangeState(Enum.HumanoidStateType.Running)
+        end
+    end)
+
+    if root.Anchored then pcall(function() root.Anchored = false end) end
+end
+
 local function stopFly()
+    removeFlyDeathShield()
+    destroyFlyGround()
+
     if State.FlyConnection then pcall(function() State.FlyConnection:Disconnect() end); State.FlyConnection = nil end
     if State.FlyBodyVelocity then pcall(function() State.FlyBodyVelocity:Destroy() end); State.FlyBodyVelocity = nil end
     if State.FlyBodyGyro then pcall(function() State.FlyBodyGyro:Destroy() end); State.FlyBodyGyro = nil end
@@ -995,15 +1069,12 @@ local function startFly()
         local cam = Workspace.CurrentCamera; if not cam then return end
 
         local moveDir = Vector3.zero
-        -- Horizontal
         if FlyKeys.W then moveDir += cam.CFrame.LookVector end
         if FlyKeys.S then moveDir -= cam.CFrame.LookVector end
         if FlyKeys.A then moveDir -= cam.CFrame.RightVector end
         if FlyKeys.D then moveDir += cam.CFrame.RightVector end
-        -- Vertical (E sobe, SHIFT desce)
         if FlyKeys.E then moveDir += Vector3.new(0, 1, 0) end
         if FlyKeys.Shift then moveDir -= Vector3.new(0, 1, 0) end
-        -- Space como atalho extra para subir
         if FlyKeys.Space and not FlyKeys.E then moveDir += Vector3.new(0, 1, 0) end
 
         if moveDir.Magnitude > 0 then
@@ -1368,6 +1439,9 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
     State.ManualReset = false
     State.SpawnGraceUntil = tick() + 2.5
 
+    removeFlyDeathShield()
+    destroyFlyGround()
+
     task.wait(0.5)
 
     local root = newChar:FindFirstChild("HumanoidRootPart")
@@ -1410,7 +1484,7 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
 end)
 
 -- ============================================================
--- AIMBOT (FIX #2 — Legendary funciona)
+-- AIMBOT
 -- ============================================================
 local function updateAimbot()
     if not Config.AimbotPlayers and not Config.AimbotAnimals then
@@ -1470,7 +1544,6 @@ local function updateAimbot()
             if d < bestDist then bestDist = d; bestModel = a; bestRoot = r end
         end
 
-        -- 1) Pasta Animals
         local animalsFolder = Workspace:FindFirstChild("Animals")
         if animalsFolder then
             for _, a in ipairs(animalsFolder:GetDescendants()) do
@@ -1478,14 +1551,12 @@ local function updateAimbot()
             end
         end
 
-        -- 2) Filhos diretos do Workspace
         for _, obj in ipairs(Workspace:GetChildren()) do
             if obj:IsA("Model") and obj ~= char and Players:GetPlayerFromCharacter(obj) == nil then
                 pcall(checkAnimal, obj)
             end
         end
 
-        -- 3) Fallback: varre TODOS os descendants se nada foi encontrado
         if not bestModel then
             for _, obj in ipairs(Workspace:GetDescendants()) do
                 if obj:IsA("Model") and obj ~= char and Players:GetPlayerFromCharacter(obj) == nil then
@@ -1892,7 +1963,6 @@ RunService.Heartbeat:Connect(function()
     end)
 end)
 
--- E para AimHeld só funciona fora do Fly (evita conflito com Fly pra cima)
 UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
     if input.KeyCode == Enum.KeyCode.E and not Config.FlyEnabled then
@@ -2056,9 +2126,9 @@ PlayerLeft:AddSlider("JumpValue", {
     Callback = function(v) Config.JumpValue = v end
 })
 PlayerLeft:AddToggle("Fly", {
-    Text = "Fly  [E = subir | SHIFT = descer]",
+    Text = "Fly AGRESSIVO [E sobe | SHIFT desce]",
     Default = false,
-    Tooltip = "W/A/S/D move, E sobe, SHIFT desce. Protecao agressiva — imortal no Fly",
+    Tooltip = "Anti-detecção de solo + death shield. W/A/S/D move, E sobe, SHIFT desce",
     Callback = function(v)
         Config.FlyEnabled = v
         if v then
@@ -2066,7 +2136,7 @@ PlayerLeft:AddToggle("Fly", {
             setHardProtection(true)
             enforceFlyProtection()
             startFly()
-            Library:Notify("Fly ativado — E = subir | SHIFT = descer | W/A/S/D = mover", 5)
+            Library:Notify("Fly AGRESSIVO ativado — E sobe | SHIFT desce | W/A/S/D move | Imortal", 5)
         else
             stopFly()
             local char = LocalPlayer.Character
