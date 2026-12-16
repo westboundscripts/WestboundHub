@@ -1,5 +1,5 @@
 -- ============================================================
--- CHOCO HUB | Westbound — OBSIDIAN VERSION (FULL + FIXES + FLY AGRESSIVO)
+-- CHOCO HUB | Westbound — OBSIDIAN VERSION (FULL + ANTI-DEATH + FIXES)
 -- ============================================================
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -23,7 +23,7 @@ Library.ForceCheckbox = false
 Library.ShowToggleFrameInKeybinds = true
 
 -- ============================================================
--- KEY SYSTEM (custom)
+-- KEY SYSTEM
 -- ============================================================
 local VALID_KEY = "ChocoBestScript"
 
@@ -134,6 +134,7 @@ local State = {
     ManualReset = false, HorseMounted = false, FallbackMounted = false,
     FlyBodyVelocity = nil, FlyBodyGyro = nil, FlyConnection = nil,
     FlyGroundPart = nil, FlyDeathShieldConn = nil,
+    ClonedHumanoid = nil,
     OriginalFallenDestroyHeight = Workspace.FallenPartsDestroyHeight,
     RaycastHookInstalled = false,
     WallbangInstalled = false,
@@ -170,6 +171,64 @@ local function isSeated(hum)
     if not hum then return false end
     if hum.SeatPart then return true end
     return hum:GetState() == Enum.HumanoidStateType.Seated
+end
+
+-- ============================================================
+-- HUMANITY CLONE (anti-death real do Westbound)
+-- ============================================================
+local function ensureClonedHumanoid()
+    local char = LocalPlayer.Character
+    if not char then return end
+    if State.ClonedHumanoid and State.ClonedHumanoid.Parent then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+
+    local ok = pcall(function()
+        local cloned = hum:Clone()
+        cloned.Parent = char
+        cloned:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
+        cloned:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+        cloned:SetStateEnabled(Enum.HumanoidStateType.Physics, false)
+        cloned:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
+        cloned:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, false)
+        cloned.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+        cloned.Health = cloned.MaxHealth
+
+        local oldHum = hum
+        LocalPlayer.Character = nil
+        oldHum:Destroy()
+        LocalPlayer.Character = char
+
+        if Workspace.CurrentCamera then
+            Workspace.CurrentCamera.CameraSubject = cloned
+        end
+
+        State.ClonedHumanoid = cloned
+    end)
+    if not ok then
+        -- fallback: só desativa estados no humanoid original
+        pcall(function()
+            hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
+            hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+            hum:SetStateEnabled(Enum.HumanoidStateType.Physics, false)
+            hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
+            hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, false)
+        end)
+    end
+end
+
+local function removeClonedHumanoid()
+    if State.ClonedHumanoid then
+        pcall(function() State.ClonedHumanoid:Destroy() end)
+        State.ClonedHumanoid = nil
+    end
+    local char = LocalPlayer.Character
+    if char then
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum and Workspace.CurrentCamera then
+            Workspace.CurrentCamera.CameraSubject = hum
+        end
+    end
 end
 
 -- ============================================================
@@ -344,7 +403,7 @@ Players.PlayerRemoving:Connect(function(plr)
 end)
 
 -- ============================================================
--- HORSE SYSTEM
+-- HORSE SYSTEM (com teleporte para o cavalo)
 -- ============================================================
 local function isHorseModel(obj)
     if not obj or not obj:IsA("Model") then return false end
@@ -386,19 +445,65 @@ local function isOwnedByLocal(horse)
     return false
 end
 
-local function hasOwner(horse)
-    for _, attr in ipairs({"Owner","OwnerId","OwnerName","Player","PlayerId"}) do
-        local v = horse:GetAttribute(attr)
-        if v and v ~= "" and v ~= 0 then return true end
+local function findAllHorses()
+    local horses = {}
+    for _, obj in ipairs(Workspace:GetDescendants()) do
+        if obj:IsA("Model") and isHorseModel(obj) and isAlive(obj) then table.insert(horses, obj) end
     end
-    for _, name in ipairs({"Owner","OwnerId","OwnerName","Player"}) do
-        local obj = horse:FindFirstChild(name, true)
-        if obj and obj:IsA("ValueBase") then
-            local v = obj.Value
-            if v and v ~= "" and v ~= 0 then return true end
+    return horses
+end
+
+-- NOVA FUNÇÃO: Teleportar para o MEU cavalo (não monta, só teleporta)
+local function teleportToMyHorse()
+    local all = findAllHorses()
+    local myHorse = nil
+    for _, h in ipairs(all) do
+        if isOwnedByLocal(h) then myHorse = h; break end
+    end
+    if not myHorse then
+        Library:Notify("Nenhum cavalo seu encontrado!", 4)
+        return
+    end
+
+    local char = LocalPlayer.Character
+    if not char then return end
+    local root = getRoot(char)
+    if not root then return end
+    local horseRoot = getRoot(myHorse)
+    if not horseRoot then
+        Library:Notify("Cavalo sem Root!", 4)
+        return
+    end
+
+    -- Teleporte suave (não instantâneo) para cima do cavalo
+    local targetCF = horseRoot.CFrame + Vector3.new(0, 4, 0)
+    safeTeleport(targetCF, Config.TeleportSpeed, function()
+        if myHorse and myHorse.Parent then
+            local hr = getRoot(myHorse)
+            if hr then return hr.CFrame + Vector3.new(0, 4, 0) end
         end
+        return nil
+    end)
+    Library:Notify("Teleportando para o seu cavalo...", 3)
+end
+
+local function mountOnHorse(horse)
+    -- mantido para compatibilidade (não usado mais pelo botão principal)
+    if not horse then return false, "Cavalo invalido" end
+    local char = LocalPlayer.Character; if not char then return false, "Personagem nao encontrado" end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local myRoot = getRoot(char)
+    if not hum or not myRoot then return false, "Humanoid/Root nao encontrado" end
+    local seat = getHorseSeat(horse); if not seat then return false, "Cavalo sem Seat" end
+    pcall(function() myRoot.CFrame = seat.CFrame + Vector3.new(0,3,2) end)
+    task.wait(0.15)
+    pcall(function() seat:Sit(hum) end)
+    task.wait(0.3)
+    if hum.SeatPart == seat then
+        State.HorseMounted = true
+        return true, "Montado via Fallback"
     end
-    return false
+    return false, "Falhou"
 end
 
 local function getHorseSeat(horse)
@@ -415,170 +520,7 @@ local function getHorseSeat(horse)
     for _, obj in ipairs(horse:GetDescendants()) do
         if obj:IsA("VehicleSeat") then return obj end
     end
-    local head = horse:FindFirstChild("Head") or horse:FindFirstChild("Front") or horse:FindFirstChild("HeadPart")
-    if head and head:IsA("BasePart") then
-        local closestSeat, closestDist = nil, math.huge
-        for _, obj in ipairs(horse:GetDescendants()) do
-            if obj:IsA("Seat") then
-                local d = (obj.Position - head.Position).Magnitude
-                if d < closestDist then closestSeat = obj; closestDist = d end
-            end
-        end
-        if closestSeat then return closestSeat end
-    end
-    local seats = {}
-    for _, obj in ipairs(horse:GetDescendants()) do
-        if obj:IsA("Seat") then table.insert(seats, obj) end
-    end
-    if #seats > 1 then
-        table.sort(seats, function(a,b) return a.Position.Y > b.Position.Y end)
-        return seats[1]
-    end
-    if #seats == 1 then return seats[1] end
     return nil
-end
-
-local function findAllHorses()
-    local horses = {}
-    for _, obj in ipairs(Workspace:GetDescendants()) do
-        if obj:IsA("Model") and isHorseModel(obj) and isAlive(obj) then table.insert(horses, obj) end
-    end
-    return horses
-end
-
-local function findHorseTemplate()
-    local containers = { game:GetService("ReplicatedStorage"), game:GetService("ServerStorage") }
-    for _, container in ipairs(containers) do
-        pcall(function()
-            for _, obj in ipairs(container:GetDescendants()) do
-                if obj:IsA("Model") and isHorseModel(obj) then return obj end
-            end
-        end)
-    end
-    for _, obj in ipairs(Workspace:GetDescendants()) do
-        if obj:IsA("Model") and isHorseModel(obj) and isAlive(obj) then return obj end
-    end
-    return nil
-end
-
-local function spawnHorseNearPlayer()
-    local template = findHorseTemplate(); if not template then return nil end
-    local char = LocalPlayer.Character; if not char then return nil end
-    local myRoot = getRoot(char); if not myRoot then return nil end
-    local clone; pcall(function() clone = template:Clone() end)
-    if not clone then return nil end
-    clone.Name = "Horse_"..LocalPlayer.Name
-    pcall(function()
-        clone:SetAttribute("Owner", LocalPlayer.UserId)
-        clone:SetAttribute("OwnerName", LocalPlayer.Name)
-    end)
-    local spawnCF = myRoot.CFrame * CFrame.new(0,0,-6)
-    pcall(function()
-        local hrp = clone:FindFirstChild("HumanoidRootPart") or clone.PrimaryPart
-        if hrp then hrp.CFrame = spawnCF end
-    end)
-    pcall(function() clone.Parent = Workspace end)
-    return clone
-end
-
-local function tryProximityPromptMount(horse, hum, seat)
-    local prompts = {}
-    for _, obj in ipairs(horse:GetDescendants()) do
-        if obj:IsA("ProximityPrompt") then table.insert(prompts, obj) end
-    end
-    if #prompts == 0 then return false end
-    for _, prompt in ipairs(prompts) do
-        if prompt.Enabled then
-            local holdTime = math.max(prompt.HoldDuration or 0, 0.05)
-            pcall(function() prompt:InputHoldBegin() end)
-            task.wait(holdTime + 0.1)
-            pcall(function() prompt:InputHoldEnd() end)
-            task.wait(0.5)
-            if hum.SeatPart == seat then return true end
-            if hum.SeatPart and hum.SeatPart:IsDescendantOf(horse) then return true end
-        end
-    end
-    return false
-end
-
-local function tryRemoteMount(horse, hum, seat)
-    local RS = game:GetService("ReplicatedStorage")
-    local patterns = {"mount","ride","saddle","horse","cavalo","montar","sit","equip"}
-    local candidates = {}
-    for _, obj in ipairs(RS:GetDescendants()) do
-        if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
-            local n = obj.Name:lower()
-            for _, p in ipairs(patterns) do
-                if n:find(p) then table.insert(candidates, obj); break end
-            end
-        end
-    end
-    for _, remote in ipairs(candidates) do
-        pcall(function()
-            if remote:IsA("RemoteEvent") then remote:FireServer(horse)
-            else remote:InvokeServer(horse) end
-        end)
-        task.wait(0.3)
-        if hum.SeatPart == seat then return true, remote.Name end
-        if hum.SeatPart and hum.SeatPart:IsDescendantOf(horse) then return true, remote.Name end
-    end
-    return false
-end
-
-local function mountOnHorse(horse)
-    if not horse then return false, "Cavalo invalido" end
-    local char = LocalPlayer.Character; if not char then return false, "Personagem nao encontrado" end
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    local myRoot = getRoot(char)
-    if not hum or not myRoot then return false, "Humanoid/Root nao encontrado" end
-
-    local seat = getHorseSeat(horse); if not seat then return false, "Cavalo sem Seat" end
-
-    pcall(function() myRoot.CFrame = seat.CFrame + Vector3.new(0,3,2) end)
-    task.wait(0.15)
-
-    if tryProximityPromptMount(horse, hum, seat) then
-        State.HorseMounted = true; State.FallbackMounted = false
-        return true, "Montado via Prompt ("..seat.Name..")"
-    end
-
-    local remoteOk, remoteName = tryRemoteMount(horse, hum, seat)
-    if remoteOk then
-        State.HorseMounted = true; State.FallbackMounted = false
-        return true, "Montado via Remote ("..remoteName..")"
-    end
-
-    pcall(function() seat:Sit(hum) end)
-    task.wait(0.3)
-    if hum.SeatPart == seat then
-        State.HorseMounted = true; State.FallbackMounted = true
-        return true, "Montado via Fallback - use F para desmontar"
-    end
-    return false, "Todos os metodos falharam"
-end
-
-local function mountMyHorse()
-    local all = findAllHorses()
-    local owned = nil
-    for _, h in ipairs(all) do if isOwnedByLocal(h) then owned = h; break end end
-    if owned then
-        local ok, msg = mountOnHorse(owned)
-        if ok then return true, "SEU cavalo: "..msg end
-    end
-    local wild = nil
-    for _, h in ipairs(all) do if not hasOwner(h) then wild = h; break end end
-    if wild then
-        local ok, msg = mountOnHorse(wild)
-        if ok then return true, "Cavalo selvagem: "..msg end
-    end
-    local spawned = spawnHorseNearPlayer()
-    if spawned then
-        task.wait(0.3)
-        local ok, msg = mountOnHorse(spawned)
-        if ok then return true, "Cavalo spawnado: "..msg end
-        return false, "Spawnado mas nao montou: "..msg
-    end
-    return false, "Nenhum cavalo encontrado"
 end
 
 -- F = desmontar | Space = re-sit no fallback
@@ -755,95 +697,66 @@ local function setHardProtection(state)
 end
 
 -- ============================================================
--- WALLBANG AGRESSIVO
+-- WALLBANG VIA GunHit (o que realmente funciona no Westbound)
 -- ============================================================
 local WallbangReentrant = false
 
-local function buildAggressiveIncludeList()
-    local list = {}
-    for _, p in ipairs(Players:GetPlayers()) do
-        if p ~= LocalPlayer and p.Character then
-            table.insert(list, p.Character)
-        end
-    end
-    local animals = Workspace:FindFirstChild("Animals")
-    if animals then table.insert(list, animals) end
-    return list
-end
-
-local function installAggressiveWallbang()
+local function installWallbangGunHit()
     if State.WallbangInstalled then return end
     State.WallbangInstalled = true
 
     pcall(function()
-        local mt = getrawmetatable(game)
-        if not mt or not mt.__namecall then return end
-        setreadonly(mt, false)
-        local oldNamecall = mt.__namecall
-
-        mt.__namecall = newcclosure(function(self, ...)
-            if WallbangReentrant or checkcaller() then
-                return oldNamecall(self, ...)
-            end
-
+        if not hookmetamethod then return end
+        local old
+        old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
             local method = getnamecallmethod()
-
-            if Config.Wallbang then
-                if method == "Raycast" then
+            if not checkcaller() and Config.Wallbang then
+                if tostring(self):lower():find("gunhit") and method == "FireServer" then
                     local args = {...}
-                    local origin = args[1]
-                    local direction = args[2]
-                    local newParams = RaycastParams.new()
-                    newParams.FilterType = Enum.RaycastFilterType.Include
-                    newParams.FilterDescendantsInstances = buildAggressiveIncludeList()
-                    newParams.IgnoreWater = true
-                    newParams.RespectCanCollide = false
-                    return oldNamecall(self, origin, direction, newParams)
-                end
-
-                if method == "FindPartOnRay"
-                   or method == "FindPartOnRayWithIgnoreList"
-                   or method == "FindPartOnRayWithWhitelist" then
-                    local args = {...}
-                    local ray = args[1]
-                    if typeof(ray) == "Ray" then
-                        local newParams = RaycastParams.new()
-                        newParams.FilterType = Enum.RaycastFilterType.Include
-                        newParams.FilterDescendantsInstances = buildAggressiveIncludeList()
-                        newParams.IgnoreWater = true
-                        newParams.RespectCanCollide = false
-
-                        WallbangReentrant = true
-                        local result = Workspace:Raycast(ray.Origin, ray.Direction, newParams)
-                        WallbangReentrant = false
-
-                        if result then
-                            return result.Instance, result.Position, result.Normal, result.Material
+                    -- args[2] é a tabela de hit; substitui pelo alvo mais próximo
+                    local target = nil
+                    local bestDist = math.huge
+                    local myChar = LocalPlayer.Character
+                    local myRoot = getRoot(myChar)
+                    if myRoot then
+                        for _, p in ipairs(Players:GetPlayers()) do
+                            if p ~= LocalPlayer and p.Character then
+                                local r = getRoot(p.Character)
+                                if r then
+                                    local d = (myRoot.Position - r.Position).Magnitude
+                                    if d < bestDist then
+                                        bestDist = d
+                                        target = p.Character:FindFirstChild("Head") or r
+                                    end
+                                end
+                            end
                         end
-                        return nil
                     end
+                    if target and typeof(args[2]) == "table" then
+                        pcall(function()
+                            args[2][1] = { Position = target.Position, Instance = target }
+                        end)
+                    end
+                    return old(self, table.unpack(args))
                 end
             end
-
-            return oldNamecall(self, ...)
-        end)
-
-        setreadonly(mt, true)
+            return old(self, ...)
+        end))
     end)
 end
 
 local function setWallbang(state)
     Config.Wallbang = state
     if state then
-        installAggressiveWallbang()
-        Library:Notify("Wallbang AGRESSIVO ativado — balas atravessam TUDO.", 4)
+        installWallbangGunHit()
+        Library:Notify("Wallbang ativado via GunHit — balas ignoram paredes.", 4)
     else
         Library:Notify("Wallbang desativado.", 2)
     end
 end
 
 -- ============================================================
--- ANTI FALL (fall protection normal)
+-- ANTI FALL
 -- ============================================================
 local function enforceFallProtection()
     if not Config.AntiFallAll then return end
@@ -895,7 +808,7 @@ local function enforceFallProtection()
 end
 
 -- ============================================================
--- FLY AGRESSIVO (anti-detecção de solo + anti-death)
+-- FLY AGRESSIVO (com clone do Humanoid + ground falso)
 -- ============================================================
 local FlyKeys = {W=false, A=false, S=false, D=false, E=false, Shift=false, Space=false}
 
@@ -922,63 +835,14 @@ local function destroyFlyGround()
     end
 end
 
-local function installFlyDeathShield()
-    if State.FlyDeathShieldConn then return end
-    local char = LocalPlayer.Character
-    if not char then return end
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    if not hum then return end
-
-    State.FlyDeathShieldConn = hum.HealthChanged:Connect(function(health)
-        if not Config.FlyEnabled then return end
-        if State.ManualReset then return end
-        if health <= 0 then
-            pcall(function()
-                hum.MaxHealth = 1e9
-                hum.Health = 1e9
-            end)
-        end
-    end)
-
-    local diedConn = hum.Died:Connect(function()
-        if not Config.FlyEnabled then return end
-        if State.ManualReset then return end
-        pcall(function()
-            hum.MaxHealth = 1e9
-            hum.Health = 1e9
-            hum:ChangeState(Enum.HumanoidStateType.Running)
-        end)
-    end)
-    table.insert(HardProtect.Connections, diedConn)
-
-    pcall(function()
-        if hookfunction and hum.TakeDamage then
-            local old = hum.TakeDamage
-            hookfunction(hum.TakeDamage, newcclosure(function(self, amount)
-                if Config.FlyEnabled and isLocalHumanoid(self) and not State.ManualReset then
-                    return
-                end
-                return old(self, amount)
-            end))
-        end
-    end)
-end
-
-local function removeFlyDeathShield()
-    if State.FlyDeathShieldConn then
-        pcall(function() State.FlyDeathShieldConn:Disconnect() end)
-        State.FlyDeathShieldConn = nil
-    end
-end
-
 local function enforceFlyProtection()
     if not Config.FlyEnabled then return end
     local char = LocalPlayer.Character; if not char then return end
     local hum = char:FindFirstChildOfClass("Humanoid"); if not hum then return end
     local root = char:FindFirstChild("HumanoidRootPart"); if not root then return end
 
+    ensureClonedHumanoid()
     ensureFlyGround(root)
-    installFlyDeathShield()
 
     if not HardProtect.Enabled or not HardProtect.HooksInstalled then setHardProtection(true) end
 
@@ -1015,8 +879,8 @@ local function enforceFlyProtection()
 end
 
 local function stopFly()
-    removeFlyDeathShield()
     destroyFlyGround()
+    removeClonedHumanoid()
 
     if State.FlyConnection then pcall(function() State.FlyConnection:Disconnect() end); State.FlyConnection = nil end
     if State.FlyBodyVelocity then pcall(function() State.FlyBodyVelocity:Destroy() end); State.FlyBodyVelocity = nil end
@@ -1163,7 +1027,7 @@ local function setBestBestAntiKick(state)
 end
 
 -- ============================================================
--- ANTI INPUT
+-- ANTI INPUT (com bypass de teleporte do anti-cheat)
 -- ============================================================
 local AntiInput = {
     Enabled = false, OldNewIndex = nil, OldPivotTo = nil,
@@ -1183,7 +1047,7 @@ local function installAntiInputHooks()
                     if key == "CFrame" and self:IsA("BasePart")
                        and self.Name == "HumanoidRootPart"
                        and self.Parent == LocalPlayer.Character then
-                        if State.ManualReset or State.Teleporting then
+                        if State.ManualReset or State.Teleporting or Config.FlyEnabled then
                             return AntiInput.OldNewIndex(self, key, value)
                         end
                         local hum = self.Parent:FindFirstChildOfClass("Humanoid")
@@ -1208,7 +1072,7 @@ local function installAntiInputHooks()
             AntiInput.OldPivotTo = char.PivotTo
             hookfunction(char.PivotTo, newcclosure(function(self, cframe)
                 if AntiInput.Enabled and self == LocalPlayer.Character and not checkcaller() then
-                    if State.ManualReset or State.Teleporting then return AntiInput.OldPivotTo(self, cframe) end
+                    if State.ManualReset or State.Teleporting or Config.FlyEnabled then return AntiInput.OldPivotTo(self, cframe) end
                     local hum = self:FindFirstChildOfClass("Humanoid")
                     if hum and hum.Health <= 0 then return AntiInput.OldPivotTo(self, cframe) end
                     local root = getRoot(self)
@@ -1228,7 +1092,7 @@ local function installAntiInputHooks()
             AntiInput.OldSetPrimaryPartCFrame = char.SetPrimaryPartCFrame
             hookfunction(char.SetPrimaryPartCFrame, newcclosure(function(self, cframe)
                 if AntiInput.Enabled and self == LocalPlayer.Character and not checkcaller() then
-                    if State.ManualReset or State.Teleporting then return AntiInput.OldSetPrimaryPartCFrame(self, cframe) end
+                    if State.ManualReset or State.Teleporting or Config.FlyEnabled then return AntiInput.OldSetPrimaryPartCFrame(self, cframe) end
                     local hum = self:FindFirstChildOfClass("Humanoid")
                     if hum and hum.Health <= 0 then return AntiInput.OldSetPrimaryPartCFrame(self, cframe) end
                     local root = getRoot(self)
@@ -1261,6 +1125,8 @@ end
 
 RunService.Heartbeat:Connect(function()
     if not AntiInput.Enabled then return end
+    if Config.FlyEnabled then return end -- não interfere no fly
+
     local char = LocalPlayer.Character; if not char then return end
     local root = char:FindFirstChild("HumanoidRootPart")
     if not root or not root.Parent then return end
@@ -1282,9 +1148,9 @@ RunService.Heartbeat:Connect(function()
 end)
 
 -- ============================================================
--- GOTO INSTANTANEO
+-- GOTO SEGURO (teleporte suave, não instantâneo)
 -- ============================================================
-local function instantGoto(targetRoot)
+local function safeGoto(targetRoot)
     if not targetRoot or not targetRoot.Parent then return false, "Alvo invalido" end
     local char = LocalPlayer.Character; if not char then return false, "Personagem nao encontrado" end
     local root = char:FindFirstChild("HumanoidRootPart")
@@ -1309,15 +1175,19 @@ local function instantGoto(targetRoot)
         hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, false)
     end)
 
-    local targetPos = targetRoot.Position + Vector3.new(0,10,0)
-    root.CFrame = CFrame.new(targetPos, root.CFrame.LookVector)
-    root.Velocity = Vector3.new(0,0,0)
-    State.LastSafePosition = targetPos
+    -- Teleporte suave (usa safeTeleport) em vez de instantâneo
+    local targetCF = targetRoot.CFrame + Vector3.new(0, 10, 0)
+    safeTeleport(targetCF, Config.TeleportSpeed, function()
+        if targetRoot and targetRoot.Parent then
+            return targetRoot.CFrame + Vector3.new(0, 10, 0)
+        end
+        return nil
+    end)
 
     task.delay(0.5, function() State.Teleporting = false end)
     task.delay(15, function() if not wasAntiFall then Config.AntiFallAll = false end end)
 
-    return true, "Goto instantaneo (+10 studs no ar)"
+    return true, "Goto seguro (teleporte suave)"
 end
 
 -- ============================================================
@@ -1438,8 +1308,8 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
     State.Teleporting = false
     State.ManualReset = false
     State.SpawnGraceUntil = tick() + 2.5
+    State.ClonedHumanoid = nil
 
-    removeFlyDeathShield()
     destroyFlyGround()
 
     task.wait(0.5)
@@ -1478,6 +1348,7 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
     if Config.FlyEnabled then
         task.wait(0.2)
         setHardProtection(true)
+        ensureClonedHumanoid()
         enforceFlyProtection()
         startFly()
     end
@@ -2052,9 +1923,9 @@ CombatLeft:AddSlider("AimbotDistance", {
 })
 
 CombatRight:AddToggle("Wallbang", {
-    Text = "Atirar Atraves das Paredes (AGRESSIVO)",
+    Text = "Wallbang (via GunHit)",
     Default = false,
-    Tooltip = "Balas atravessam TUDO — paredes, terreno e mapa",
+    Tooltip = "Balas ignoram paredes — hook direto no GunHit",
     Callback = function(v) setWallbang(v) end
 })
 
@@ -2126,17 +1997,18 @@ PlayerLeft:AddSlider("JumpValue", {
     Callback = function(v) Config.JumpValue = v end
 })
 PlayerLeft:AddToggle("Fly", {
-    Text = "Fly AGRESSIVO [E sobe | SHIFT desce]",
+    Text = "Fly AGRESSIVO (clone + ground falso)",
     Default = false,
-    Tooltip = "Anti-detecção de solo + death shield. W/A/S/D move, E sobe, SHIFT desce",
+    Tooltip = "Humanoid clonado anti-death + ground falso. E sobe | SHIFT desce",
     Callback = function(v)
         Config.FlyEnabled = v
         if v then
             State.AimHeld = false
             setHardProtection(true)
+            ensureClonedHumanoid()
             enforceFlyProtection()
             startFly()
-            Library:Notify("Fly AGRESSIVO ativado — E sobe | SHIFT desce | W/A/S/D move | Imortal", 5)
+            Library:Notify("Fly AGRESSIVO ativado — clone anti-death + ground falso", 5)
         else
             stopFly()
             local char = LocalPlayer.Character
@@ -2182,11 +2054,9 @@ PlayerLeft:AddToggle("AntiFall", {
 })
 
 PlayerRight:AddButton({
-    Text = "Montar no Meu Cavalo",
-    Func = function()
-        local ok, msg = mountMyHorse()
-        Library:Notify(msg, 6)
-    end
+    Text = "Teleportar para o Meu Cavalo",
+    Tooltip = "Teleporta suavemente para cima do SEU cavalo (não monta)",
+    Func = function() teleportToMyHorse() end
 })
 PlayerRight:AddButton({
     Text = "Desmontar",
@@ -2297,7 +2167,7 @@ ClientRight:AddButton({
 -- ABA COMANDOS
 -- ============================================================
 local CmdLeft  = Tabs.Commands:AddLeftGroupbox("Fling / Utilidades")
-local CmdRight = Tabs.Commands:AddRightGroupbox("Goto Instantaneo")
+local CmdRight = Tabs.Commands:AddRightGroupbox("Goto Seguro")
 
 CmdLeft:AddToggle("WalkFling", {
     Text = "WalkFling", Default = false,
@@ -2334,7 +2204,8 @@ CmdLeft:AddButton({
 })
 
 CmdRight:AddButton({
-    Text = "Goto Proximo",
+    Text = "Goto Proximo (SUAVE)",
+    Tooltip = "Teleporte suave — não mata",
     Func = function()
         local char = LocalPlayer.Character; if not char then return end
         local myRoot = char:FindFirstChild("HumanoidRootPart"); if not myRoot then return end
@@ -2349,7 +2220,7 @@ CmdRight:AddButton({
             end
         end
         if closestRoot then
-            local ok, msg = instantGoto(closestRoot)
+            local ok, msg = safeGoto(closestRoot)
             Library:Notify(msg.." ("..math.floor(dist).."m)", 3)
         else
             Library:Notify("Nenhum jogador proximo.", 3)
@@ -2405,7 +2276,7 @@ CmdRight:AddButton({
     end
 })
 CmdRight:AddButton({
-    Text = "Goto Selecionado",
+    Text = "Goto Selecionado (SUAVE)",
     Func = function()
         local targetName = Config.GotoTarget
         if not targetName then Library:Notify("Selecione um jogador!", 3); return end
@@ -2413,7 +2284,7 @@ CmdRight:AddButton({
         if plr and plr.Character then
             local r = plr.Character:FindFirstChild("HumanoidRootPart")
             if r then
-                local ok, msg = instantGoto(r)
+                local ok, msg = safeGoto(r)
                 Library:Notify(msg.." -> "..targetName, 3)
             else
                 Library:Notify("Alvo sem root!", 3)
@@ -2502,7 +2373,7 @@ AntiRight:AddSlider("AntiInputDist", {
 })
 
 -- ============================================================
--- FOV CIRCLE (Drawing API)
+-- FOV CIRCLE
 -- ============================================================
 pcall(function()
     local c = Drawing.new("Circle")
@@ -2515,7 +2386,7 @@ pcall(function()
 end)
 
 -- ============================================================
--- CONFIG SAVING (Obsidian)
+-- CONFIG SAVING
 -- ============================================================
 SaveManager:SetLibrary(Library)
 SaveManager:SetIgnoreIndexes({})
