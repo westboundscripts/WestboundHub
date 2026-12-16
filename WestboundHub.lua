@@ -1,7 +1,9 @@
 -- ============================================================
--- CHOCO HUB | Westbound — OBSIDIAN VERSION (FULL + FIX v8)
--- + Desync anti-morte + dano contando + Ghost limpo
--- + Anti Input fixo em 1000 (sem slider)
+-- CHOCO HUB | Westbound — OBSIDIAN VERSION (FULL + FIX v9)
+-- + Alvo (All/Cowboy/Outlaw) sem auto-team e sem Civilian
+-- + Desync anti-fall (raycast longo + offset real)
+-- + Desync anti-morte + dano spoof + Ghost
+-- + Fly camera no Humanoid original
 -- + Wallbang v6 seguro
 -- ============================================================
 local Players = game:GetService("Players")
@@ -98,7 +100,7 @@ local Config = {
     AimbotPlayers = false, AimbotAnimals = false,
     AimMode = "Auto-Lock", TargetPart = "Head",
     FOV = 350, MaxDistance = 500, Smoothness = 1,
-    TeamCheck = true, MyTeam = "Auto",
+    TeamCheck = true, MyTeam = "All",
     AimbotSpecificAnimal = "All",
     Wallbang = false, JoinLeaveNotify = false,
     ESPPlayers = false, ESPAnimals = false, ESPHorses = false, ESPChests = false,
@@ -141,6 +143,7 @@ local State = {
     DesyncVelY = 0,
     DesyncGrounded = false,
     DesyncOriginalMaxHealth = 100,
+    DesyncHipOffset = nil,
 }
 
 local safeTeleport
@@ -1090,7 +1093,7 @@ UserInputService.InputEnded:Connect(function(input)
 end)
 
 -- ============================================================
--- DESYNC + GHOST + ANTI-MORTE + DANO CONTANDO
+-- DESYNC + GHOST + ANTI-MORTE + DANO + ANTI-FALL (v9)
 -- ============================================================
 destroyDesyncGhost = function()
     if State.DesyncGhost then
@@ -1199,6 +1202,27 @@ local function enforceDesyncProtection(char, root, hum)
     end
 end
 
+local function computeDesyncHipOffset(char, root, hum)
+    if State.DesyncHipOffset then return State.DesyncHipOffset end
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = { char }
+    params.RespectCanCollide = false
+    local hit = Workspace:Raycast(root.Position + Vector3.new(0, 5, 0), Vector3.new(0, -500, 0), params)
+    if hit then
+        local off = root.Position.Y - hit.Position.Y
+        if off > 0.5 and off < 15 then
+            State.DesyncHipOffset = off
+            return off
+        end
+    end
+    -- fallback padrão R15/R6
+    local off = (root.Size.Y * 0.5) + (hum.HipHeight or 2)
+    if off < 2 then off = 3 end
+    State.DesyncHipOffset = off
+    return off
+end
+
 startDesync = function()
     if Config.DesyncEnabled then return end
     local char = LocalPlayer.Character
@@ -1212,6 +1236,8 @@ startDesync = function()
     State.DesyncVelY = 0
     State.DesyncGrounded = false
     State.DesyncOriginalMaxHealth = (hum.MaxHealth < 1e8) and hum.MaxHealth or 100
+    State.DesyncHipOffset = nil
+    computeDesyncHipOffset(char, root, hum)
 
     installNamecallHook()
     setHardProtection(true)
@@ -1274,18 +1300,26 @@ startDesync = function()
         local currentPos = root.Position
         local newPos = currentPos + moveDir * dt + Vector3.new(0, State.DesyncVelY * dt, 0)
 
+        -- Raycast de chão longo e confiável (v9 anti-fall)
         local rayParams = RaycastParams.new()
         rayParams.FilterType = Enum.RaycastFilterType.Exclude
         local excludeList = { char }
         if State.DesyncGhost then table.insert(excludeList, State.DesyncGhost) end
         rayParams.FilterDescendantsInstances = excludeList
-        rayParams.RespectCanCollide = true
+        rayParams.RespectCanCollide = false
 
-        local rayRes = Workspace:Raycast(newPos + Vector3.new(0, 4, 0), Vector3.new(0, -(8 + math.abs(State.DesyncVelY * dt)), 0), rayParams)
-        local hipHeight = (hum.HipHeight or 2) + (root.Size.Y * 0.5)
+        local rayOrigin = newPos + Vector3.new(0, 10, 0)
+        local rayRes = Workspace:Raycast(rayOrigin, Vector3.new(0, -500, 0), rayParams)
+        local hipOffset = State.DesyncHipOffset or computeDesyncHipOffset(char, root, hum)
+
         if rayRes then
-            local floorY = rayRes.Position.Y + hipHeight
+            local floorY = rayRes.Position.Y + hipOffset
             if newPos.Y <= floorY then
+                newPos = Vector3.new(newPos.X, floorY, newPos.Z)
+                State.DesyncVelY = 0
+                State.DesyncGrounded = true
+            elseif (newPos.Y - floorY) < 8 and State.DesyncVelY <= 0 then
+                -- pequeno degrau/rampa: cola no chão pra não atravessar
                 newPos = Vector3.new(newPos.X, floorY, newPos.Z)
                 State.DesyncVelY = 0
                 State.DesyncGrounded = true
@@ -1294,6 +1328,12 @@ startDesync = function()
             end
         else
             State.DesyncGrounded = false
+            -- Sem chão detectado: trava queda para não sair do mapa
+            local minY = (State.DesyncServerCFrame and State.DesyncServerCFrame.Position.Y or currentPos.Y) - 80
+            if newPos.Y < minY then
+                newPos = Vector3.new(newPos.X, minY, newPos.Z)
+                State.DesyncVelY = 0
+            end
         end
 
         local look = cam.CFrame.LookVector
@@ -1308,7 +1348,7 @@ startDesync = function()
         State.LastSafePosition = newPos
     end)
 
-    Library:Notify("Desync ativado — Ghost criado, anti-morte e dano com spoof ativos!", 5)
+    Library:Notify("Desync ativado — Ghost, anti-morte, dano spoof e anti-fall!", 5)
 end
 
 stopDesync = function()
@@ -1324,7 +1364,7 @@ stopDesync = function()
     local root = char and char:FindFirstChild("HumanoidRootPart")
     local hum = char and char:FindFirstChildOfClass("Humanoid")
 
-    -- Sincroniza de volta para o servidor ANTES de desancorar (evita morrer longe do ghost)
+    -- Sincroniza de volta para o servidor ANTES de desancorar
     if root and State.DesyncServerCFrame then
         pcall(function()
             root.CFrame = State.DesyncServerCFrame
@@ -1337,6 +1377,7 @@ stopDesync = function()
     State.DesyncServerCFrame = nil
     State.DesyncVelY = 0
     State.DesyncGrounded = false
+    State.DesyncHipOffset = nil
 
     if root then
         pcall(function()
@@ -1423,7 +1464,7 @@ local function setBestBestAntiKick(state)
 end
 
 -- ============================================================
--- ANTI INPUT (fixo em 1000, sem slider)
+-- ANTI INPUT (fixo em 1000)
 -- ============================================================
 local AntiInput = {Enabled = false, OldNewIndex = nil, OldPivotTo = nil, OldSetPrimaryPartCFrame = nil, Hooked = false}
 
@@ -1642,6 +1683,7 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
     if State.DesyncConnection then pcall(function() State.DesyncConnection:Disconnect() end); State.DesyncConnection = nil end
     destroyDesyncGhost()
     State.DesyncServerCFrame = nil
+    State.DesyncHipOffset = nil
 
     State.LastSafePosition = nil
     State.Teleporting = false
@@ -1690,7 +1732,7 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
 end)
 
 -- ============================================================
--- AIMBOT (Auto mira em TODO MUNDO)
+-- AIMBOT (Alvo: All / Cowboy / Outlaw — nunca próprio time nem Civilian)
 -- ============================================================
 local function updateAimbot()
     if not Config.AimbotPlayers and not Config.AimbotAnimals then State.LockedTarget = nil; return end
@@ -1702,18 +1744,36 @@ local function updateAimbot()
     local myRoot = getRoot(char)
     if not myRoot then State.LockedTarget = nil; return end
 
+    local localTeam = getTeamType(LocalPlayer)
     local bestModel, bestRoot, bestDist = nil, nil, Config.MaxDistance
 
     if Config.AimbotPlayers then
         for _, p in ipairs(Players:GetPlayers()) do
             if p ~= LocalPlayer and isAlive(p.Character) then
+                local teamType = getTeamType(p)
                 local skip = false
-                if Config.MyTeam == "Cowboy" then
-                    if getTeamType(p) ~= "Cowboy" then skip = true end
-                elseif Config.MyTeam == "Outlaw" then
-                    if getTeamType(p) ~= "Outlaw" then skip = true end
-                else
-                    skip = false
+
+                -- 1) Nunca mira em Civilian/Neutral
+                if teamType == "Neutral" then
+                    skip = true
+                end
+
+                -- 2) Nunca mira no próprio time (se time local for detectado)
+                if not skip and localTeam ~= "Neutral" and teamType == localTeam then
+                    skip = true
+                end
+
+                -- 3) Filtro de Alvo selecionado
+                if not skip then
+                    local sel = Config.MyTeam
+                    if sel == "All" then
+                        -- qualquer inimigo válido (já passou pelos filtros acima)
+                        skip = false
+                    elseif sel == "Cowboy" then
+                        if teamType ~= "Cowboy" then skip = true end
+                    elseif sel == "Outlaw" then
+                        if teamType ~= "Outlaw" then skip = true end
+                    end
                 end
 
                 if not skip then
@@ -2167,7 +2227,7 @@ local CombatRight = Tabs.Combat:AddRightGroupbox("Wallbang")
 CombatLeft:AddToggle("AimbotPlayers", {Text = "Aimbot Jogadores", Default = false, Callback = function(v) Config.AimbotPlayers = v end})
 CombatLeft:AddToggle("AimbotAnimals", {Text = "Aimbot Animais", Default = false, Callback = function(v) Config.AimbotAnimals = v end})
 CombatLeft:AddToggle("TeamCheck", {Text = "Team Check", Default = true, Callback = function(v) Config.TeamCheck = v end})
-CombatLeft:AddDropdown("MyTeam", {Text = "Meu Time (Alvo)", Values = {"Auto","Cowboy","Outlaw"}, Default = 1, Multi = false, Callback = function(v) Config.MyTeam = v end})
+CombatLeft:AddDropdown("MyTeam", {Text = "Alvo", Values = {"All","Cowboy","Outlaw"}, Default = 1, Multi = false, Callback = function(v) Config.MyTeam = v end})
 CombatLeft:AddDropdown("AimbotAnimalFilter", {Text = "Filtro Animal", Values = {"All","Legendary","Rare","Wolf","Coyote","Bison","Bear","GrizzlyBear","BlackBear","Deer","Fox","Moose","Boar","Rabbit"}, Default = 1, Multi = false, Callback = function(v) Config.AimbotSpecificAnimal = v end})
 CombatLeft:AddDropdown("AimMode", {Text = "Modo de Mira", Values = {"Auto-Lock","Hold"}, Default = 1, Multi = false, Callback = function(v) Config.AimMode = v end})
 CombatLeft:AddSlider("AimbotFOV", {Text = "FOV", Default = 350, Min = 20, Max = 800, Rounding = 0, Callback = function(v) Config.FOV = v end})
@@ -2444,7 +2504,7 @@ CmdLeft:AddButton({Text = "Copy JobId", Func = function() if setclipboard then s
 CmdLeft:AddButton({Text = "Copy PlaceId", Func = function() if setclipboard then setclipboard(tostring(game.PlaceId)) end; Library:Notify("PlaceId copiado!", 3) end})
 
 -- ============================================================
--- ABA ANTI KICKS (com Desync; Anti Input sem slider)
+-- ABA ANTI KICKS
 -- ============================================================
 local AntiLeft = Tabs.AntiKicks:AddLeftGroupbox("Anti Kicks")
 local AntiRight = Tabs.AntiKicks:AddRightGroupbox("Anti Input / Desync")
@@ -2455,7 +2515,7 @@ AntiLeft:AddToggle("BestBestAntiKick", {Text = "Best Best Anti-Kick", Default = 
 AntiLeft:AddToggle("Desync", {
     Text = "Desync (Cliente x Servidor + Ghost + Anti-Morte)",
     Default = false,
-    Tooltip = "Trava posicao no servidor, cria Ghost, impede morte e spoof de dano nos tiros. Sincroniza ao desligar.",
+    Tooltip = "Trava posicao no servidor, cria Ghost, impede morte, spoof de dano e anti-fall. Sincroniza ao desligar.",
     Callback = function(v)
         if v then startDesync() else stopDesync() end
     end
@@ -2485,5 +2545,4 @@ SaveManager:LoadAutoloadConfig()
 ThemeManager:SetLibrary(Library)
 ThemeManager:ApplyToTab(Tabs.Client)
 
--- Instala hook unificado no início para Desync/Debug funcionarem mesmo sem Wallbang
 installNamecallHook()
