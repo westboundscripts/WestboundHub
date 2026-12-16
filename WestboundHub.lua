@@ -1,6 +1,8 @@
 -- ============================================================
--- CHOCO HUB | Westbound — OBSIDIAN VERSION (FULL + FIX v6)
--- + Desync real-time + Ghost | Wallbang corrigido
+-- CHOCO HUB | Westbound — OBSIDIAN VERSION (FULL + FIX v7)
+-- + Desync indestrutível (anti-morte para players) + Ghost
+-- + Fly camera corrigida (sem clone de Humanoid)
+-- + Wallbang v6 seguro (não trava arma)
 -- ============================================================
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -128,7 +130,6 @@ local State = {
     ManualReset = false, HorseMounted = false, FallbackMounted = false,
     FlyBodyVelocity = nil, FlyBodyGyro = nil, FlyConnection = nil,
     FlyGroundPart = nil, FlyDeathShieldConn = nil,
-    ClonedHumanoid = nil,
     OriginalFallenDestroyHeight = Workspace.FallenPartsDestroyHeight,
     RaycastHookInstalled = false, WallbangInstalled = false,
     NotifyGui = nil, NotifyContainer = nil,
@@ -139,6 +140,7 @@ local State = {
     DesyncServerCFrame = nil,
     DesyncVelY = 0,
     DesyncGrounded = false,
+    DesyncOriginalMaxHealth = 100,
 }
 
 local safeTeleport
@@ -180,52 +182,11 @@ local function isSeated(hum)
     return hum:GetState() == Enum.HumanoidStateType.Seated
 end
 
--- ============================================================
--- HUMANITY CLONE
--- ============================================================
-local function ensureClonedHumanoid()
-    local char = LocalPlayer.Character
-    if not char then return end
-    if State.ClonedHumanoid and State.ClonedHumanoid.Parent then return end
-    local hum = char:FindFirstChildOfClass("Humanoid")
+local function ensureCameraOnHumanoid(hum)
     if not hum then return end
-    local ok = pcall(function()
-        local cloned = hum:Clone()
-        cloned.Parent = char
-        cloned:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
-        cloned:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
-        cloned:SetStateEnabled(Enum.HumanoidStateType.Physics, false)
-        cloned:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
-        cloned:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, false)
-        cloned.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
-        cloned.Health = cloned.MaxHealth
-        local oldHum = hum
-        LocalPlayer.Character = nil
-        oldHum:Destroy()
-        LocalPlayer.Character = char
-        if Workspace.CurrentCamera then Workspace.CurrentCamera.CameraSubject = cloned end
-        State.ClonedHumanoid = cloned
-    end)
-    if not ok then
-        pcall(function()
-            hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
-            hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
-            hum:SetStateEnabled(Enum.HumanoidStateType.Physics, false)
-            hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
-            hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, false)
-        end)
-    end
-end
-
-local function removeClonedHumanoid()
-    if State.ClonedHumanoid then
-        pcall(function() State.ClonedHumanoid:Destroy() end)
-        State.ClonedHumanoid = nil
-    end
-    local char = LocalPlayer.Character
-    if char then
-        local hum = char:FindFirstChildOfClass("Humanoid")
-        if hum and Workspace.CurrentCamera then Workspace.CurrentCamera.CameraSubject = hum end
+    local cam = Workspace.CurrentCamera
+    if cam and cam.CameraSubject ~= hum then
+        pcall(function() cam.CameraSubject = hum end)
     end
 end
 
@@ -520,7 +481,7 @@ task.spawn(function()
 end)
 
 -- ============================================================
--- HARD PROTECTION
+-- HARD PROTECTION (inclui Desync!)
 -- ============================================================
 local HardProtect = {Enabled = false, HooksInstalled = false, OldTakeDamage = nil, OldChangeState = nil, OldBreakJoints = nil, OldNewIndex = nil, Connections = {}}
 
@@ -539,19 +500,21 @@ local function hookDeathAndHealth(hum)
     if not hum then return end
     local diedConn = hum.Died:Connect(function()
         if State.ManualReset then return end
-        if Config.AntiFallAll or Config.FlyEnabled or State.Teleporting then
+        if Config.AntiFallAll or Config.FlyEnabled or State.Teleporting or Config.DesyncEnabled then
             pcall(function()
                 if hum and hum.Parent then
                     hum.MaxHealth = 1e9; hum.Health = hum.MaxHealth
                     hum:ChangeState(Enum.HumanoidStateType.Running)
+                    ensureCameraOnHumanoid(hum)
                 end
             end)
         end
     end)
     table.insert(HardProtect.Connections, diedConn)
+
     local healthConn = hum.HealthChanged:Connect(function(health)
         if State.ManualReset then return end
-        if (Config.AntiFallAll or Config.FlyEnabled or State.Teleporting) and health < hum.MaxHealth then
+        if (Config.AntiFallAll or Config.FlyEnabled or State.Teleporting or Config.DesyncEnabled) and health < hum.MaxHealth then
             pcall(function()
                 if hum.MaxHealth < 1e9 then hum.MaxHealth = 1e9 end
                 hum.Health = hum.MaxHealth
@@ -578,7 +541,13 @@ local function installHardProtection()
             HardProtect.OldChangeState = hum.ChangeState
             hookfunction(hum.ChangeState, newcclosure(function(self, state)
                 if HardProtect.Enabled and isLocalHumanoid(self) and not State.ManualReset then
-                    if state == Enum.HumanoidStateType.Dead or state == Enum.HumanoidStateType.FallingDown or state == Enum.HumanoidStateType.Ragdoll or state == Enum.HumanoidStateType.PlatformStanding or (Config.FlyEnabled and (state == Enum.HumanoidStateType.Freefall or state == Enum.HumanoidStateType.Physics)) then return end
+                    if state == Enum.HumanoidStateType.Dead
+                       or state == Enum.HumanoidStateType.FallingDown
+                       or state == Enum.HumanoidStateType.Ragdoll
+                       or state == Enum.HumanoidStateType.PlatformStanding
+                       or ((Config.FlyEnabled or Config.DesyncEnabled) and (state == Enum.HumanoidStateType.Freefall or state == Enum.HumanoidStateType.Physics)) then
+                        return
+                    end
                 end
                 return HardProtect.OldChangeState(self, state)
             end))
@@ -596,8 +565,12 @@ local function installHardProtection()
             HardProtect.OldNewIndex = mt.__newindex
             mt.__newindex = newcclosure(function(self, key, value)
                 if State.ManualReset then return HardProtect.OldNewIndex(self, key, value) end
-                if (HardProtect.Enabled or Config.AntiFallAll or Config.FlyEnabled or State.Teleporting) and key == "Health" and self:IsA("Humanoid") and isLocalHumanoid(self) and not checkcaller() then
-                    if typeof(value) == "number" and value <= 0 then return HardProtect.OldNewIndex(self, key, value) end
+                if (HardProtect.Enabled or Config.AntiFallAll or Config.FlyEnabled or State.Teleporting or Config.DesyncEnabled)
+                   and key == "Health" and self:IsA("Humanoid")
+                   and isLocalHumanoid(self) and not checkcaller() then
+                    if typeof(value) == "number" and value <= 0 then
+                        return -- bloqueia setar Health <= 0
+                    end
                     if typeof(value) == "number" and value < self.MaxHealth then return end
                 end
                 return HardProtect.OldNewIndex(self, key, value)
@@ -626,32 +599,26 @@ local function setHardProtection(state)
 end
 
 -- ============================================================
--- WALLBANG v6 — CORRIGIDO (não quebra arma!)
--- Usa FindPartOnRayWithIgnoreList com fallback para o comportamento normal
+-- WALLBANG v6 (seguro — não trava arma)
 -- ============================================================
 local WallbangReentrant = false
 
 local function buildWallbangTargets()
     local list = {}
     local seen = {}
-
     local function add(m)
         if m and m.Parent and not seen[m] then
             seen[m] = true
             table.insert(list, m)
         end
     end
-
     for _, p in ipairs(Players:GetPlayers()) do
         if p ~= LocalPlayer and p.Character and p.Character ~= State.DesyncGhost then
             add(p.Character)
         end
     end
-
     local animals = Workspace:FindFirstChild("Animals")
     if animals then add(animals) end
-
-    -- Adiciona modelos com Humanoid / RootPart fora de Players (NPCs, etc)
     for _, obj in ipairs(Workspace:GetChildren()) do
         if obj:IsA("Model") and obj ~= LocalPlayer.Character and obj ~= State.DesyncGhost then
             if obj:FindFirstChildOfClass("Humanoid") or obj:FindFirstChild("HumanoidRootPart") then
@@ -659,43 +626,7 @@ local function buildWallbangTargets()
             end
         end
     end
-
     return list
-end
-
-local function findNearestEnemyPart()
-    local bestPart, bestDist = nil, math.huge
-    local myChar = LocalPlayer.Character
-    local myRoot = getRoot(myChar)
-    if not myRoot then return nil end
-    for _, p in ipairs(Players:GetPlayers()) do
-        if p ~= LocalPlayer and p.Character then
-            local r = getRoot(p.Character)
-            if r then
-                local d = (myRoot.Position - r.Position).Magnitude
-                if d < bestDist then
-                    bestDist = d
-                    bestPart = p.Character:FindFirstChild("Head") or r
-                end
-            end
-        end
-    end
-    local animals = Workspace:FindFirstChild("Animals")
-    if animals then
-        for _, a in ipairs(animals:GetDescendants()) do
-            if a:IsA("Model") and isAlive(a) then
-                local r = getRoot(a)
-                if r then
-                    local d = (myRoot.Position - r.Position).Magnitude
-                    if d < bestDist then
-                        bestDist = d
-                        bestPart = a:FindFirstChild("Head") or r
-                    end
-                end
-            end
-        end
-    end
-    return bestPart
 end
 
 local function debugPrintArgs(prefix, method, self, ...)
@@ -737,35 +668,23 @@ local function performWallbangRay(ray)
     if typeof(ray) ~= "Ray" then return nil end
     local dir = ray.Direction
     if dir.Magnitude <= 0.001 then return nil end
-
-    -- Ignora raycasts verticais para baixo (checagem de chão / queda)
     local unitDir = dir.Unit
     if unitDir.Y < -0.8 then return nil end
-
     local targets = buildWallbangTargets()
     if #targets == 0 then return nil end
-
     local maxRange = math.max(dir.Magnitude, 500)
     local extendedDir = unitDir * maxRange
-
     local newParams = RaycastParams.new()
     newParams.FilterType = Enum.RaycastFilterType.Include
     newParams.FilterDescendantsInstances = targets
     newParams.IgnoreWater = true
     newParams.RespectCanCollide = false
-
     WallbangReentrant = true
     local result = Workspace:Raycast(ray.Origin, extendedDir, newParams)
     WallbangReentrant = false
-
     if result and result.Instance then
-        -- Garante que não é o próprio player nem o ghost
-        if result.Instance:IsDescendantOf(LocalPlayer.Character) then
-            return nil
-        end
-        if State.DesyncGhost and result.Instance:IsDescendantOf(State.DesyncGhost) then
-            return nil
-        end
+        if result.Instance:IsDescendantOf(LocalPlayer.Character) then return nil end
+        if State.DesyncGhost and result.Instance:IsDescendantOf(State.DesyncGhost) then return nil end
         return result
     end
     return nil
@@ -774,28 +693,22 @@ end
 local function installWallbangHooks()
     if State.WallbangInstalled then return end
     State.WallbangInstalled = true
-
     pcall(function()
         local mt = getrawmetatable(game)
         if not mt or not mt.__namecall then return end
         setreadonly(mt, false)
         local oldNamecall = mt.__namecall
-
         mt.__namecall = newcclosure(function(self, ...)
             if WallbangReentrant or checkcaller() then
                 return oldNamecall(self, ...)
             end
-
             local method = getnamecallmethod()
-
             if tick() < State.DebugCaptureUntil then
                 if method == "Raycast" or method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist" then
                     debugPrintArgs("[CAPTURE]", method, self, ...)
                 end
             end
-
             if Config.Wallbang then
-                -- 1) FindPartOnRayWithIgnoreList (método usado pelo Westbound no F9)
                 if method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRay" or method == "FindPartOnRayWithWhitelist" then
                     local args = {...}
                     local ray = args[1]
@@ -803,11 +716,8 @@ local function installWallbangHooks()
                     if wallHit then
                         return wallHit.Instance, wallHit.Position, wallHit.Normal, wallHit.Material
                     end
-                    -- Fallback: comportamento normal (parede/chão/nil) para não quebrar a arma!
                     return oldNamecall(self, ...)
                 end
-
-                -- 2) Workspace:Raycast
                 if method == "Raycast" then
                     local args = {...}
                     local origin, direction = args[1], args[2]
@@ -836,10 +746,8 @@ local function installWallbangHooks()
                     return oldNamecall(self, ...)
                 end
             end
-
             return oldNamecall(self, ...)
         end)
-
         setreadonly(mt, true)
     end)
 end
@@ -896,7 +804,7 @@ local function enforceFallProtection()
 end
 
 -- ============================================================
--- FLY AGRESSIVO
+-- FLY AGRESSIVO (SEM clone de Humanoid! Camera sempre no hum)
 -- ============================================================
 local FlyKeys = {W=false, A=false, S=false, D=false, E=false, Shift=false, Space=false}
 
@@ -925,9 +833,12 @@ local function enforceFlyProtection()
     local char = LocalPlayer.Character; if not char then return end
     local hum = char:FindFirstChildOfClass("Humanoid"); if not hum then return end
     local root = char:FindFirstChild("HumanoidRootPart"); if not root then return end
-    ensureClonedHumanoid()
+
+    ensureCameraOnHumanoid(hum)
     ensureFlyGround(root)
+
     if not HardProtect.Enabled or not HardProtect.HooksInstalled then setHardProtection(true) end
+
     pcall(function() Workspace.FallenPartsDestroyHeight = -math.huge end)
     pcall(function()
         if hum.MaxHealth < 1e9 then hum.MaxHealth = 1e9 end
@@ -959,22 +870,29 @@ end
 
 local function stopFly()
     destroyFlyGround()
-    removeClonedHumanoid()
     if State.FlyConnection then pcall(function() State.FlyConnection:Disconnect() end); State.FlyConnection = nil end
     if State.FlyBodyVelocity then pcall(function() State.FlyBodyVelocity:Destroy() end); State.FlyBodyVelocity = nil end
     if State.FlyBodyGyro then pcall(function() State.FlyBodyGyro:Destroy() end); State.FlyBodyGyro = nil end
     pcall(function() Workspace.FallenPartsDestroyHeight = State.OriginalFallenDestroyHeight end)
+
     local char = LocalPlayer.Character
     if char then
         local hum = char:FindFirstChildOfClass("Humanoid")
+        local root = char:FindFirstChild("HumanoidRootPart")
+        if root and not Config.DesyncEnabled then
+            pcall(function() root.Anchored = false end)
+        end
         if hum then
-            pcall(function()
-                hum:SetStateEnabled(Enum.HumanoidStateType.Freefall, true)
-                hum:SetStateEnabled(Enum.HumanoidStateType.Physics, true)
-                hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
-                hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, true)
-                hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, true)
-            end)
+            ensureCameraOnHumanoid(hum)
+            if not Config.DesyncEnabled and not Config.AntiFallAll then
+                pcall(function()
+                    hum:SetStateEnabled(Enum.HumanoidStateType.Freefall, true)
+                    hum:SetStateEnabled(Enum.HumanoidStateType.Physics, true)
+                    hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
+                    hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, true)
+                    hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, true)
+                end)
+            end
         end
     end
 end
@@ -983,21 +901,33 @@ local function startFly()
     stopFly()
     local char = LocalPlayer.Character; if not char then return end
     local root = char:FindFirstChild("HumanoidRootPart"); if not root then return end
+    local hum = char:FindFirstChildOfClass("Humanoid"); if not hum then return end
+
+    ensureCameraOnHumanoid(hum)
     enforceFlyProtection()
+
     local bv = Instance.new("BodyVelocity")
     bv.Name = "FlyBodyVelocity"; bv.Parent = root
     bv.MaxForce = Vector3.new(1e5,1e5,1e5); bv.Velocity = Vector3.zero
+
     local bg = Instance.new("BodyGyro")
     bg.Name = "FlyBodyGyro"; bg.Parent = root
     bg.MaxTorque = Vector3.new(1e5,1e5,1e5); bg.P = 10000; bg.D = 500
     bg.CFrame = root.CFrame
-    State.FlyBodyVelocity = bv; State.FlyBodyGyro = bg
+
+    State.FlyBodyVelocity = bv
+    State.FlyBodyGyro = bg
+
     State.FlyConnection = RunService.RenderStepped:Connect(function(dt)
         if not Config.FlyEnabled then return end
         local char = LocalPlayer.Character; if not char then return end
         local root = char:FindFirstChild("HumanoidRootPart")
-        if not root or not root.Parent then return end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if not root or not root.Parent or not hum then return end
+
+        ensureCameraOnHumanoid(hum)
         enforceFlyProtection()
+
         local cam = Workspace.CurrentCamera; if not cam then return end
         local moveDir = Vector3.zero
         if FlyKeys.W then moveDir += cam.CFrame.LookVector end
@@ -1010,11 +940,10 @@ local function startFly()
         if moveDir.Magnitude > 0 then moveDir = moveDir.Unit * Config.FlySpeed end
 
         if Config.DesyncEnabled then
-            -- Desync + Fly: move via CFrame local mantendo HRP ancorado no servidor
+            -- Desync + Fly: mover via CFrame local mantendo HRP ancorado no servidor
             root.Anchored = true
             local newPos = root.Position + moveDir * dt
-            local camLook = cam.CFrame.LookVector
-            root.CFrame = CFrame.new(newPos, newPos + camLook)
+            root.CFrame = CFrame.new(newPos, newPos + cam.CFrame.LookVector)
             root.Velocity = Vector3.zero
             root.AssemblyLinearVelocity = Vector3.zero
             State.LastSafePosition = newPos
@@ -1023,11 +952,10 @@ local function startFly()
             bg.CFrame = CFrame.new(root.Position, root.Position + cam.CFrame.LookVector)
         end
 
-        local hum = char:FindFirstChildOfClass("Humanoid")
-        if hum then
-            if hum.MaxHealth < 1e9 then hum.MaxHealth = 1e9 end
-            if hum.Health < hum.MaxHealth then hum.Health = hum.MaxHealth end
-            if hum:GetState() ~= Enum.HumanoidStateType.Running then pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end) end
+        if hum.MaxHealth < 1e9 then hum.MaxHealth = 1e9 end
+        if hum.Health < hum.MaxHealth then hum.Health = hum.MaxHealth end
+        if hum:GetState() ~= Enum.HumanoidStateType.Running then
+            pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
         end
     end)
 end
@@ -1053,7 +981,7 @@ UserInputService.InputEnded:Connect(function(input)
 end)
 
 -- ============================================================
--- DESYNC (Anti Kick) + GHOST VISUAL
+-- DESYNC (Anti Kick) + GHOST VISUAL + ANTI-MORTE REAL-TIME
 -- ============================================================
 destroyDesyncGhost = function()
     if State.DesyncGhost then
@@ -1074,20 +1002,26 @@ local function createDesyncGhost(serverCF)
         if not clone then return nil end
 
         clone.Name = "DesyncGhost"
-        -- Remove scripts e humanoid para não interferir
+
+        -- Remove scripts/humanoid e deixa apenas visual
         for _, d in ipairs(clone:GetDescendants()) do
             if d:IsA("Script") or d:IsA("LocalScript") or d:IsA("ModuleScript") then
+                d:Destroy()
+            elseif d:IsA("Humanoid") then
+                d:Destroy()
+            elseif d:IsA("Highlight") or d:IsA("BillboardGui") then
                 d:Destroy()
             elseif d:IsA("BasePart") then
                 d.Anchored = true
                 d.CanCollide = false
+                d.CanQuery = false
                 d.Massless = true
                 d.Transparency = 0.55
-            elseif d:IsA("Humanoid") then
-                d.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
-                d.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
             end
         end
+
+        local root = clone:FindFirstChild("HumanoidRootPart") or clone:FindFirstChildWhichIsA("BasePart")
+        if root then clone.PrimaryPart = root end
 
         local hl = Instance.new("Highlight")
         hl.Name = "DesyncGhostHighlight"
@@ -1098,7 +1032,6 @@ local function createDesyncGhost(serverCF)
         hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
         hl.Parent = clone
 
-        local root = clone:FindFirstChild("HumanoidRootPart") or clone.PrimaryPart or clone:FindFirstChildWhichIsA("BasePart")
         if root then
             local bg = Instance.new("BillboardGui")
             bg.Size = UDim2.new(0, 180, 0, 36)
@@ -1130,6 +1063,40 @@ local function createDesyncGhost(serverCF)
     end
 end
 
+local function enforceDesyncProtection(char, root, hum)
+    if not char or not root or not hum then return end
+    if State.ManualReset then return end
+
+    ensureCameraOnHumanoid(hum)
+    setHardProtection(true)
+
+    -- Invulnerabilidade total em tempo real (impede morrer para players/servidor)
+    pcall(function()
+        if hum.MaxHealth < 1e9 then hum.MaxHealth = 1e9 end
+        if hum.Health < hum.MaxHealth then hum.Health = hum.MaxHealth end
+        hum.BreakJointsOnDeath = false
+        hum.RequiresNeck = false
+        hum:SetStateEnabled(Enum.HumanoidStateType.Dead, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.Physics, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.Freefall, false)
+        if hum.PlatformStand then hum.PlatformStand = false end
+        local s = hum:GetState()
+        if s ~= Enum.HumanoidStateType.Running then
+            hum:ChangeState(Enum.HumanoidStateType.Running)
+        end
+    end)
+
+    -- Trava posição no servidor (âncora local) se não estiver teleportando/resetando
+    if not State.Teleporting and not Config.ManualReset then
+        if not root.Anchored then root.Anchored = true end
+        root.Velocity = Vector3.zero
+        root.AssemblyLinearVelocity = Vector3.zero
+    end
+end
+
 startDesync = function()
     if Config.DesyncEnabled then return end
     local char = LocalPlayer.Character
@@ -1142,14 +1109,27 @@ startDesync = function()
     State.DesyncServerCFrame = root.CFrame
     State.DesyncVelY = 0
     State.DesyncGrounded = false
+    State.DesyncOriginalMaxHealth = (hum.MaxHealth < 1e8) and hum.MaxHealth or 100
 
-    -- Trava a posição no servidor
+    -- Proteção total
+    setHardProtection(true)
+    ensureCameraOnHumanoid(hum)
+
     root.Anchored = true
     root.Velocity = Vector3.zero
     root.AssemblyLinearVelocity = Vector3.zero
     root.AssemblyAngularVelocity = Vector3.zero
     State.LastSafePosition = root.Position
 
+    -- Partes locais não colidem/não são query para evitar auto-hit e física
+    for _, p in ipairs(char:GetDescendants()) do
+        if p:IsA("BasePart") then
+            p.CanQuery = false
+            p.CanCollide = false
+        end
+    end
+
+    enforceDesyncProtection(char, root, hum)
     createDesyncGhost(State.DesyncServerCFrame)
 
     if State.DesyncConnection then
@@ -1159,18 +1139,19 @@ startDesync = function()
 
     State.DesyncConnection = RunService.RenderStepped:Connect(function(dt)
         if not Config.DesyncEnabled then return end
+        if State.ManualReset then return end
+
         local char = LocalPlayer.Character
         if not char then return end
         local root = char:FindFirstChild("HumanoidRootPart")
         local hum = char:FindFirstChildOfClass("Humanoid")
-        if not root or not hum or hum.Health <= 0 then return end
+        if not root or not hum then return end
 
-        -- Mantém ancorado para o servidor continuar vendo no ServerCF
-        if not root.Anchored then
-            root.Anchored = true
+        enforceDesyncProtection(char, root, hum)
+
+        if State.Teleporting then
+            return
         end
-        root.Velocity = Vector3.zero
-        root.AssemblyLinearVelocity = Vector3.zero
 
         if Config.FlyEnabled then
             -- Fly cuida do movimento via CFrame quando Desync está ligado
@@ -1205,7 +1186,7 @@ startDesync = function()
         local currentPos = root.Position
         local newPos = currentPos + moveDir * dt + Vector3.new(0, State.DesyncVelY * dt, 0)
 
-        -- Chão local
+        -- Raycast de chão local (exclui char e ghost)
         local rayParams = RaycastParams.new()
         rayParams.FilterType = Enum.RaycastFilterType.Exclude
         local excludeList = { char }
@@ -1214,7 +1195,7 @@ startDesync = function()
         rayParams.RespectCanCollide = true
 
         local rayRes = Workspace:Raycast(newPos + Vector3.new(0, 4, 0), Vector3.new(0, -(8 + math.abs(State.DesyncVelY * dt)), 0), rayParams)
-        local hipHeight = (hum.HipHeight or 2) + 0.5
+        local hipHeight = (hum.HipHeight or 2) + (root.Size.Y * 0.5)
         if rayRes then
             local floorY = rayRes.Position.Y + hipHeight
             if newPos.Y <= floorY then
@@ -1240,7 +1221,7 @@ startDesync = function()
         State.LastSafePosition = newPos
     end)
 
-    Library:Notify("Desync ativado — Ghost criado em " .. tostring(math.floor(State.DesyncServerCFrame.Position.X)) .. "," .. tostring(math.floor(State.DesyncServerCFrame.Position.Y)) .. "," .. tostring(math.floor(State.DesyncServerCFrame.Position.Z)), 5)
+    Library:Notify("Desync ativado — Ghost criado e protecao anti-morte real-time ativa!", 5)
 end
 
 stopDesync = function()
@@ -1259,6 +1240,12 @@ stopDesync = function()
 
     local char = LocalPlayer.Character
     if char then
+        for _, p in ipairs(char:GetDescendants()) do
+            if p:IsA("BasePart") then
+                p.CanQuery = true
+                p.CanCollide = true
+            end
+        end
         local root = char:FindFirstChild("HumanoidRootPart")
         if root then
             pcall(function()
@@ -1267,6 +1254,28 @@ stopDesync = function()
                 root.AssemblyLinearVelocity = Vector3.zero
             end)
             State.LastSafePosition = root.Position
+        end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            ensureCameraOnHumanoid(hum)
+            if not Config.FlyEnabled and not Config.AntiFallAll then
+                local origMax = State.DesyncOriginalMaxHealth or 100
+                if origMax >= 1e8 then origMax = 100 end
+                pcall(function()
+                    hum.MaxHealth = origMax
+                    hum.Health = origMax
+                    hum.BreakJointsOnDeath = true
+                    hum.RequiresNeck = true
+                    hum:SetStateEnabled(Enum.HumanoidStateType.Dead, true)
+                    hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
+                    hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, true)
+                    hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, true)
+                    hum:SetStateEnabled(Enum.HumanoidStateType.Physics, true)
+                    hum:SetStateEnabled(Enum.HumanoidStateType.Freefall, true)
+                    hum:ChangeState(Enum.HumanoidStateType.Running)
+                end)
+                HardProtect.Enabled = false
+            end
         end
     end
     Library:Notify("Desync desativado — tudo limpo.", 3)
@@ -1543,22 +1552,25 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
     State.Teleporting = false
     State.ManualReset = false
     State.SpawnGraceUntil = tick() + 2.5
-    State.ClonedHumanoid = nil
     destroyFlyGround()
     task.wait(0.5)
     local root = newChar:FindFirstChild("HumanoidRootPart")
+    local hum = newChar:FindFirstChildOfClass("Humanoid")
     if root then State.LastSafePosition = root.Position end
+    if hum then ensureCameraOnHumanoid(hum) end
+
     HardProtect.HooksInstalled = false
     HardProtect.OldTakeDamage = nil
     HardProtect.OldChangeState = nil
     HardProtect.OldBreakJoints = nil
     for _, c in ipairs(HardProtect.Connections) do pcall(function() c:Disconnect() end) end
     HardProtect.Connections = {}
-    if HardProtect.Enabled or Config.AntiFallAll or Config.FlyEnabled then setHardProtection(true) end
+    if HardProtect.Enabled or Config.AntiFallAll or Config.FlyEnabled or Config.DesyncEnabled then
+        setHardProtection(true)
+    end
     AntiInput.Hooked = false
     if AntiInput.Enabled then installAntiInputHooks() end
     if Config.AntiFallAll then
-        local hum = newChar:FindFirstChildOfClass("Humanoid")
         if hum then
             pcall(function()
                 hum.MaxHealth = 1e9; hum.Health = 1e9
@@ -1573,7 +1585,6 @@ LocalPlayer.CharacterAdded:Connect(function(newChar)
     if Config.FlyEnabled then
         task.wait(0.2)
         setHardProtection(true)
-        ensureClonedHumanoid()
         enforceFlyProtection()
         startFly()
     end
@@ -1979,6 +1990,13 @@ RunService.RenderStepped:Connect(function()
     pcall(function()
         Camera = Workspace.CurrentCamera
         if Camera and Config.CameraFOV then Camera.FieldOfView = Config.CameraFOV end
+        if Camera then
+            local char = LocalPlayer.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            if hum and (Config.FlyEnabled or Config.DesyncEnabled) and Camera.CameraSubject ~= hum then
+                Camera.CameraSubject = hum
+            end
+        end
         if State.FOVCircle and Camera then
             State.FOVCircle.Position = Vector2.new(Camera.ViewportSize.X/2, Camera.ViewportSize.Y/2)
             State.FOVCircle.Radius = Config.FOV
@@ -2126,24 +2144,41 @@ PlayerLeft:AddSlider("JumpValue", {Text = "Altura do Pulo", Default = 120, Min =
 PlayerLeft:AddToggle("Fly", {
     Text = "Fly AGRESSIVO [E sobe | SHIFT desce]",
     Default = false,
-    Tooltip = "Humanoid clonado anti-death + ground falso. Compativel com Desync.",
+    Tooltip = "Protecao anti-death + camera no corpo. Compativel com Desync.",
     Callback = function(v)
         Config.FlyEnabled = v
         if v then
             State.AimHeld = false
             setHardProtection(true)
-            ensureClonedHumanoid()
             enforceFlyProtection()
             startFly()
-            Library:Notify("Fly AGRESSIVO ativado — E sobe | SHIFT desce", 5)
+            local char = LocalPlayer.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            if hum then ensureCameraOnHumanoid(hum) end
+            Library:Notify("Fly AGRESSIVO ativado — E sobe | SHIFT desce | camera no corpo", 5)
         else
             stopFly()
             local char = LocalPlayer.Character
             if char then
                 local hum = char:FindFirstChildOfClass("Humanoid")
                 if hum then
-                    hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
-                    hum.Health = hum.MaxHealth
+                    ensureCameraOnHumanoid(hum)
+                    if not Config.DesyncEnabled and not Config.AntiFallAll then
+                        local origMax = (hum.MaxHealth < 1e8) and hum.MaxHealth or 100
+                        pcall(function()
+                            hum.MaxHealth = origMax
+                            hum.Health = origMax
+                            hum.BreakJointsOnDeath = true
+                            hum.RequiresNeck = true
+                            hum:SetStateEnabled(Enum.HumanoidStateType.Dead, true)
+                            hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
+                            hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, true)
+                            hum:SetStateEnabled(Enum.HumanoidStateType.PlatformStanding, true)
+                            hum:SetStateEnabled(Enum.HumanoidStateType.Physics, true)
+                            hum:SetStateEnabled(Enum.HumanoidStateType.Freefall, true)
+                        end)
+                        HardProtect.Enabled = false
+                    end
                 end
             end
         end
@@ -2292,6 +2327,7 @@ end})
 CmdRight:AddButton({Text = "Parar TP", Func = function() stopTeleport(); Library:Notify("TP parado!", 2) end})
 
 CmdLeft:AddButton({Text = "Reset Character", Func = function()
+    if Config.DesyncEnabled then stopDesync() end
     State.ManualReset = true
     local char = LocalPlayer.Character
     if char then
@@ -2322,9 +2358,9 @@ AntiLeft:AddToggle("BestAntiKick", {Text = "Best Anti-Kick", Default = false, Ca
 AntiLeft:AddToggle("BestBestAntiKick", {Text = "Best Best Anti-Kick", Default = false, Callback = function(v) setBestBestAntiKick(v); if v then Library:Notify("Best Best Anti-Kick ativado!", 4) end end})
 
 AntiLeft:AddToggle("Desync", {
-    Text = "Desync (Cliente x Servidor + Ghost)",
+    Text = "Desync (Cliente x Servidor + Ghost + Anti-Morte)",
     Default = false,
-    Tooltip = "Trava sua posicao no servidor e cria um Ghost no local. Voce se move livre localmente com WASD/Space.",
+    Tooltip = "Trava sua posicao no servidor, cria Ghost visual e te deixa indestrutivel contra players enquanto ativo. WASD/Space/E move livre localmente.",
     Callback = function(v)
         if v then
             startDesync()
